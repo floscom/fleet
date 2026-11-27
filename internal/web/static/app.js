@@ -6827,6 +6827,11 @@
     N.modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchModelMenu(ev.currentTarget) });
     N.effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchEffortMenu(ev.currentTarget) });
     N.start = h('button', { type: 'submit', class: 'start-btn' }, 'Start');
+    keyTap(N.start, () => {
+      if (N.start.disabled) return false;
+      N.start.click();
+      N.ta.blur();
+    });
     N.status = h('div', { class: 'newv-hint', role: 'status', 'aria-live': 'polite' });
     N.prog = sendBar();
     N.recent = h('div', 'recent');
@@ -9457,6 +9462,34 @@
   const TAPPABLE = 'button, a[href], summary, select, input[type="checkbox"], input[type="radio"]';
   const TYPING = 'textarea, input:not([type="checkbox"]):not([type="radio"])';
   const HAPTIC_HOST = 'button, a[href], summary';
+
+  // keyTap: while a text field has the focus (the on-screen keyboard
+  // shows), iOS can spend a tap on a control on closing the keyboard, with
+  // no click: the page moves under the finger as it goes. So a tap that
+  // starts and ends on el then acts on its touchend, before any of that:
+  // fn(target) runs, and unless it returns false the touch's default
+  // (the mouse events, the click, the focus moving) is prevented.
+  function keyTap(el, fn) {
+    let t0 = null;
+    el.addEventListener('touchstart', (ev) => {
+      const a = document.activeElement;
+      t0 = ev.touches.length === 1 && a && a.matches(TYPING) ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
+    }, { passive: true });
+    el.addEventListener('touchmove', (ev) => {
+      const t = ev.touches[0];
+      if (t0 && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) t0 = null;
+    }, { passive: true });
+    el.addEventListener('touchcancel', () => (t0 = null));
+    el.addEventListener('touchend', (ev) => {
+      const s = t0;
+      t0 = null;
+      const t = ev.changedTouches[0];
+      if (!s || ev.touches.length || !t) return;
+      const r = el.getBoundingClientRect();
+      if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;
+      if (fn(ev.target) !== false) ev.preventDefault();
+    }, { passive: false });
+  }
 
   function addHaptic(el) {
     for (const c of el.children) if (c.hasAttribute('data-haptic')) return;
