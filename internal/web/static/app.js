@@ -530,6 +530,7 @@
     U.key = r.key;
     if (changed) {
       closeMenu(false);
+      closeAt();
       U.drawer = false;
       if (wasChat && r.view !== 'chat') leaveChat();
     }
@@ -6817,7 +6818,7 @@
   function buildNew() {
     checkHosts();
     const lead = leadBtn();
-    N.ta = h('textarea', { id: 'ns-prompt', rows: 4, spellcheck: 'true', 'aria-label': 'What should the agent do?', placeholder: keyboard() ? `What should the agent do? · ${MOD}+Enter starts` : 'What should the agent do?' });
+    N.ta = h('textarea', { id: 'ns-prompt', rows: 4, spellcheck: 'true', 'aria-label': 'What should the agent do?', 'aria-autocomplete': 'list', placeholder: keyboard() ? `What should the agent do? · ${MOD}+Enter starts` : 'What should the agent do?' });
     N.ta.value = load('fleet.launch.prompt', '') || '';
     N.ctx = h('div', 'ctx');
     N.thumbs = h('div', 'attach-list');
@@ -6853,6 +6854,7 @@
       save('fleet.launch.prompt', N.ta.value || null);
       if (launch.images.length) renderLaunch(); // images need a prompt
     });
+    wireAt(N.ta);
     N.ta.addEventListener('paste', (ev) => {
       const files = mediaFiles(ev.clipboardData);
       if (!files.length) return;
@@ -6890,6 +6892,7 @@
 
   async function startSession(ev) {
     if (ev) ev.preventDefault();
+    takeAtRoot();
     const place = launchPlace();
     if (!place || !launch.adapter || launch.busy || launchImagesProblem()) return;
     const host = launch.host;
@@ -6966,6 +6969,237 @@
         renderLaunch();
       }
     });
+  }
+
+  // ---- @root in the prompt
+  //
+  // "@fl" in the new session's prompt lists the roots whose name has "fl":
+  // the chosen machine's first, then the other machines'. Choosing one
+  // (Enter, Tab, a tap, or a space after a root's whole name) starts the
+  // session there and takes the @name out of the prompt. One still in the
+  // prompt at Start is taken then, if the chosen machine has that root.
+
+  const AT_MAX = 8;
+  const at = { el: null, tok: null, items: [], sel: 0, off: -1, tried: new Set(), ac: null };
+
+  // atToken is the @word at the caret in text: {start, end, q}, start at
+  // the @, end after the word, q what is typed after the @ up to the caret;
+  // null when the caret is in no @word.
+  function atToken(text, caret) {
+    const m = text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/);
+    if (!m) return null;
+    const rest = text.slice(caret).match(/^[^\s@]*/)[0];
+    return { start: caret - m[1].length - 1, end: caret + rest.length, q: m[1] };
+  }
+
+  // cutToken takes text[start, end) out, and a space next to it with it.
+  function cutToken(text, start, end) {
+    const before = text.slice(0, start);
+    let after = text.slice(end);
+    if (!before || /\s$/.test(before)) after = after.replace(/^[ \t]+/, '');
+    return { text: before + after, caret: before.length };
+  }
+
+  // atMatches ranks the candidates ({host, own, root, used}) for q by
+  // their names: q whole first, then names that start with it, then names
+  // that have it (not paths: every root under a home folder would match
+  // its user's name); the chosen machine's first among equals, then the
+  // recently used (used: rank, Infinity for never), then by name.
+  function atMatches(q, cands) {
+    q = q.toLowerCase();
+    const out = [];
+    for (const c of cands) {
+      const name = c.root.name.toLowerCase();
+      const score = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : -1;
+      if (score >= 0) out.push({ ...c, score });
+    }
+    return out.sort((a, b) => a.score - b.score || Number(b.own) - Number(a.own) || a.used - b.used || a.root.name.localeCompare(b.root.name));
+  }
+
+  // atExact is the root whose whole name q is: the chosen machine's, else
+  // the one other machine's that has it; null when none or several.
+  function atExact(q, cands) {
+    const hits = cands.filter((c) => c.root.name.toLowerCase() === q.toLowerCase());
+    return hits.find((c) => c.own) || (hits.length === 1 ? hits[0] : null);
+  }
+
+  // atCandidates is every machine's roots, and asks each other machine
+  // for its roots once while the list shows.
+  function atCandidates() {
+    const out = [];
+    const recent = launchRecent();
+    for (const r of launchRoots()) {
+      const used = recent.findIndex((p) => (placeOf(p) || {}).root === r);
+      out.push({ host: launch.host, own: true, root: r, used: used < 0 ? Infinity : used });
+    }
+    for (const m of pickerHosts()) {
+      if (m.id === launch.host) continue;
+      const st = hostState(m.id);
+      if (!hostUp(st) && st !== 'checking') continue;
+      const roots = m.id ? S.peerRoots.get(m.id) : S.roots;
+      if (m.id && roots === undefined && !at.tried.has(m.id)) {
+        at.tried.add(m.id);
+        loadPeerRoots(m.id).then(() => paintAt());
+      }
+      for (const r of roots || []) out.push({ host: m.id, own: false, root: r, used: Infinity });
+    }
+    return out;
+  }
+
+  // paintAt shows the roots for the @word at the prompt's caret, or
+  // closes the list when there is none.
+  function paintAt() {
+    const ta = N.ta;
+    const live = ta && ta.isConnected && !ta.disabled && document.activeElement === ta && ta.selectionStart === ta.selectionEnd;
+    const tok = live ? atToken(ta.value, ta.selectionStart) : null;
+    if (!tok) at.off = -1;
+    if (!tok || tok.start === at.off) return closeAt();
+    const was = at.items[at.sel];
+    const items = atMatches(tok.q, atCandidates()).slice(0, AT_MAX);
+    if (!items.length) return closeAt();
+    at.tok = tok;
+    at.items = items;
+    const kept = was ? items.findIndex((it) => it.host === was.host && it.root.path === was.root.path) : -1;
+    at.sel = Math.max(0, kept);
+    if (!at.el) openAt();
+    fill(at.el, h('div', 'menu-l', 'Start in'), items.map((it, i) => h('div', {
+      id: 'at-' + i, class: 'mi', role: 'option', 'aria-selected': String(i === at.sel), 'data-i': String(i), title: it.root.path,
+    }, icon('folder'), h('span', 'grow', h('span', null, it.root.name), h('span', 'sub', shortPath(it.root.path))),
+    it.own ? null : h('span', 'right', hostName(it.host)))));
+    ta.setAttribute('aria-activedescendant', 'at-' + at.sel);
+    placeAt();
+  }
+
+  function openAt() {
+    at.el = h('div', { id: 'at-list', class: 'at-menu', role: 'listbox', 'aria-label': 'Folders to start in' });
+    const pick = (target) => {
+      const o = target.closest && target.closest('[data-i]');
+      if (o) chooseAt(at.items[Number(o.dataset.i)]);
+    };
+    // The prompt keeps the focus, and with it the keyboard.
+    at.el.addEventListener('mousedown', (ev) => ev.preventDefault());
+    at.el.addEventListener('click', (ev) => pick(ev.target));
+    keyTap(at.el, pick);
+    $('layer').append(at.el);
+    N.ta.setAttribute('aria-controls', 'at-list');
+    at.ac = new AbortController();
+    const o = { signal: at.ac.signal, passive: true };
+    addEventListener('resize', placeAt, o);
+    document.addEventListener('scroll', placeAt, { ...o, capture: true });
+    if (window.visualViewport) {
+      visualViewport.addEventListener('resize', placeAt, o);
+      visualViewport.addEventListener('scroll', placeAt, o);
+    }
+  }
+
+  function closeAt() {
+    if (!at.el) return;
+    at.el.remove();
+    at.ac.abort();
+    Object.assign(at, { el: null, tok: null, items: [], sel: 0, ac: null });
+    at.tried.clear();
+    if (N.ta) N.ta.removeAttribute('aria-activedescendant');
+  }
+
+  // placeAt puts the list under the prompt, or over it when the keyboard
+  // leaves more room there.
+  function placeAt() {
+    const el = at.el;
+    if (!el || !N.ta || !N.ta.isConnected) return;
+    const box = (N.ta.closest('.composer') || N.ta).getBoundingClientRect();
+    const r = N.ta.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0;
+    const bottom = top + viewHeight();
+    const below = bottom - r.bottom - 12;
+    const above = r.top - top - 12;
+    el.style.left = Math.max(8, box.left) + 'px';
+    el.style.width = Math.min(box.width, 420) + 'px';
+    el.style.maxHeight = '';
+    const want = el.scrollHeight;
+    if (below >= Math.min(want, 200) || below >= above) {
+      el.style.maxHeight = Math.max(96, below) + 'px';
+      el.style.top = r.bottom + 4 + 'px';
+    } else {
+      el.style.maxHeight = above + 'px';
+      el.style.top = r.top - 4 - Math.min(want, above) + 'px';
+    }
+  }
+
+  // chooseAt starts the session in the root of it and takes the @word
+  // (tok, the one at the caret by default) out of the prompt.
+  function chooseAt(it, tok = at.tok) {
+    const ta = N.ta;
+    if (!it || !tok || !ta) return;
+    const cut = cutToken(ta.value, tok.start, tok.end);
+    ta.value = cut.text;
+    ta.setSelectionRange(cut.caret, cut.caret);
+    closeAt();
+    if (it.host === launch.host) {
+      launch.path = it.root.path;
+      launch.look = '';
+      renderLaunch();
+    } else {
+      launchFor(it.host, it.root.path);
+      renderNew();
+    }
+    ta.dispatchEvent(new Event('input')); // fits and keeps the prompt
+  }
+
+  // wireAt follows the caret in the prompt: the list, its keys, and a
+  // space after a root's whole name.
+  function wireAt(ta) {
+    ta.addEventListener('input', (ev) => {
+      const c = ta.selectionStart;
+      if (ev.inputType === 'insertText' && /^\s$/.test(ev.data || '') && c === ta.selectionEnd) {
+        const tok = atToken(ta.value, c - 1);
+        const it = tok && tok.q && tok.end === c - 1 && atExact(tok.q, atCandidates());
+        if (it) return chooseAt(it, { start: tok.start, end: c });
+      }
+      paintAt();
+    });
+    for (const type of ['click', 'keyup', 'focus']) ta.addEventListener(type, (ev) => {
+      if (type !== 'keyup' || !['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(ev.key)) paintAt();
+    });
+    ta.addEventListener('blur', () => closeAt());
+    ta.addEventListener('keydown', (ev) => {
+      if (!at.el || ev.isComposing) return;
+      const plain = !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && plain) {
+        ev.preventDefault();
+        const n = at.items.length;
+        at.sel = (at.sel + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        for (const o of at.el.querySelectorAll('[data-i]')) o.setAttribute('aria-selected', String(Number(o.dataset.i) === at.sel));
+        ta.setAttribute('aria-activedescendant', 'at-' + at.sel);
+        $('at-' + at.sel)?.scrollIntoView({ block: 'nearest' });
+      } else if ((ev.key === 'Enter' || ev.key === 'Tab') && plain) {
+        ev.preventDefault();
+        chooseAt(at.items[at.sel]);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        at.off = at.tok.start;
+        closeAt();
+      }
+    });
+  }
+
+  // takeAtRoot, at Start: the first @word in the prompt that is the whole
+  // name of a root of the chosen machine chooses it and leaves the prompt.
+  function takeAtRoot() {
+    closeAt();
+    const ta = N.ta;
+    if (!ta || !ta.isConnected || ta.disabled) return;
+    for (const m of ta.value.matchAll(/(^|\s)@([^\s@]+)(?=\s|$)/g)) {
+      const r = launchRoots().find((x) => x.name.toLowerCase() === m[2].toLowerCase());
+      if (!r) continue;
+      const start = m.index + m[1].length;
+      ta.value = cutToken(ta.value, start, start + 1 + m[2].length).text;
+      save('fleet.launch.prompt', ta.value || null);
+      launch.path = r.path;
+      launch.look = '';
+      return;
+    }
   }
 
   // ---------------------------------------------------------------- devices

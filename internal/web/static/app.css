@@ -1568,6 +1568,22 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 
 .scrim { position: fixed; inset: 0; z-index: 58; background: rgb(0 0 0 / 0.35); animation: fade 0.18s; }
 
+/* The roots an @word in the new session's prompt matches (app.js paintAt):
+   under the prompt on phones too, the prompt keeps the focus. */
+.at-menu {
+  position: fixed; z-index: 60;
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-pop);
+  animation: pop 0.14s var(--ease);
+}
+.at-menu .mi { cursor: pointer; }
+.at-menu .mi[aria-selected="true"] { background: var(--bg-hover); }
+.at-menu .mi .grow > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 @media (max-width: 639px) {
   .menu, .menu.wide {
     left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important;

@@ -649,8 +649,12 @@ search all of GitHub, or paste `owner/name` or a link. Picking one clones
 it into the machine's work folder, adds it as a root (trusted when you can
 push to it, unless unticked) and chooses it; one already cloned is chosen
 as it is. `gh` must be installed and signed in (`gh auth login`) on that
-machine. Ctrl/⌘+Enter starts; Ctrl/⌘+Shift+Enter starts and opens the
-terminal too.
+machine. Typing `@` and part of a root's name in the prompt lists the
+matching roots, this machine's first, then the other machines'; Enter,
+Tab or a tap chooses one, and so does a space after a root's whole name
+(`@fleet fix the build`). The `@name` leaves the prompt; one still in it
+at Start chooses that root of the chosen machine. Ctrl/⌘+Enter starts;
+Ctrl/⌘+Shift+Enter starts and opens the terminal too.
 
 Once a session is open:
 

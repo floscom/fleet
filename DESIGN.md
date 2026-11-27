@@ -63,7 +63,8 @@ component), `theme.js` (applies the theme before the first paint) and
   machine or none from the list's group menu.
 - Composer: one component for chat and new session. New session adds a
   context row (machine, folder, checkout, options). Pickers are menus on
-  desktop and bottom sheets on phones.
+  desktop and bottom sheets on phones. `@name` in its prompt lists roots
+  in a popup under the prompt (on phones too: the prompt keeps the focus).
 - Agent activity: tool calls between two replies fold into one line
   ("Read 4 files, searched twice, ran 2 commands · 38s"), open while the
   agent works.

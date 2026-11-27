@@ -27,7 +27,7 @@ function dashboard(storage = new Map(), storageBlocked = false) {
     $: () => ({ value: '' }), checkedValue: () => '', launchImagesProblem: () => '',
     renderLaunch: () => {}, launchPick: () => null, launchAPI: () => '/api/agents',
     closeLaunch: () => {}, toast: () => {}, hostName: () => '', openChat: () => {}, invalidate: () => {},
-    withVideos: (prompt) => prompt,
+    withVideos: (prompt) => prompt, takeAtRoot: () => {},
     api: async () => ({ agent: { id: 'new', name: 'new' } }),
   });
   vm.runInContext(places + '\n' + providers + '\n' + start, context);
@@ -195,4 +195,47 @@ test('a GitHub repository is read from its name or a link to it', () => {
     'https://gitlab.com/octo/app': '', 'https://github.com/octo': '', '~/src/app': '',
   };
   for (const [input, want] of Object.entries(cases)) assert.equal(ctx.ghRepoName(input), want, input);
+});
+
+test('an @word in the prompt picks a root, and leaves the prompt', () => {
+  const src = app.slice(app.indexOf('  const AT_MAX ='), app.indexOf('  // atCandidates is every'));
+  const ctx = vm.createContext({});
+  vm.runInContext(src + '\nObject.assign(this, { atToken, cutToken, atMatches, atExact });', ctx);
+  const tok = (s) => {
+    const caret = s.indexOf('|');
+    const t = ctx.atToken(s.replace('|', ''), caret);
+    return t && [t.start, t.end, t.q];
+  };
+  assert.deepEqual(tok('@fl|'), [0, 3, 'fl']);
+  assert.deepEqual(tok('@|'), [0, 1, '']);
+  assert.deepEqual(tok('fix it in @fle|et now'), [10, 16, 'fle']);
+  assert.deepEqual(tok('line\n@fleet|'), [5, 11, 'fleet']);
+  assert.equal(tok('mail me@fleet|'), null);
+  assert.equal(tok('@fleet |'), null);
+  assert.equal(tok('@@fleet|'), null);
+
+  const cut = (s, start, end) => { const c = ctx.cutToken(s, start, end); return [c.text, c.caret]; };
+  assert.deepEqual(cut('@fleet fix the bug', 0, 6), ['fix the bug', 0]);
+  assert.deepEqual(cut('fix @fleet the bug', 4, 10), ['fix the bug', 4]);
+  assert.deepEqual(cut('fix it in @fleet', 10, 16), ['fix it in ', 10]);
+  assert.deepEqual(cut('@fleet ', 0, 7), ['', 0]);
+
+  const c = (name, path, host = '', own = true, used = Infinity) => ({ host, own, used, root: { name, path } });
+  const cands = [
+    c('fleet-web', '/code/fleet-web'), c('myfleet', '/code/myfleet'), c('rome', '/src/fleetwork/rome'),
+    c('fleet', '/srv/fleet', 'mini', false), c('fleet', '/code/fleet'), c('flow', '/code/flow', '', true, 0),
+  ];
+  const names = (q) => Array.from(ctx.atMatches(q, cands), (x) => x.root.name + (x.own ? '' : '@' + x.host));
+  assert.deepEqual(names('fleet'), ['fleet', 'fleet@mini', 'fleet-web', 'myfleet']);
+  assert.deepEqual(names('FL'), ['flow', 'fleet', 'fleet-web', 'fleet@mini', 'myfleet']);
+  assert.deepEqual(names('rom'), ['rome']);
+  assert.deepEqual(names('work'), []); // in a path only
+  assert.deepEqual(names('zz'), []);
+  assert.equal(names('').length, cands.length);
+  assert.equal(names('')[0], 'flow'); // used last
+
+  assert.equal(ctx.atExact('Fleet', cands).host, '');
+  assert.equal(ctx.atExact('fleet', cands.filter((x) => x.own === false)).host, 'mini');
+  assert.equal(ctx.atExact('fleet', [c('fleet', '/a', 'one', false), c('fleet', '/b', 'two', false)]), null);
+  assert.equal(ctx.atExact('flee', cands), null);
 });
