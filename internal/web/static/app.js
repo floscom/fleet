@@ -5714,11 +5714,25 @@
     if (seq === files.seq) renderFileView();
   }
 
+  // downloadFile saves the file shown. On iOS through the share sheet
+  // (Save to Files, or an app that opens it): a download the page starts
+  // never finishes in the app on the home screen.
   function downloadFile() {
     const r = files.shown;
     if (!r || r.big || r.error) return;
-    const url = URL.createObjectURL(new Blob([b64bytes(r.data)], { type: 'application/octet-stream' }));
-    const a = h('a', { href: url, download: baseName(r.path), hidden: true });
+    const name = baseName(r.path);
+    const bytes = b64bytes(r.data);
+    if (IOS && navigator.canShare) {
+      const file = new File([bytes], name, { type: (r.type || '').split(';')[0].trim() || 'application/octet-stream' });
+      if (navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file] }).catch((e) => {
+          if (e.name !== 'AbortError') toast(`Could not save ${name}: ${e.message}`, 'error');
+        });
+        return;
+      }
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    const a = h('a', { href: url, download: name, hidden: true });
     document.body.append(a);
     a.click();
     a.remove();
