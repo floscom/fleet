@@ -98,8 +98,22 @@ func (testAdapter) FindTranscript(dir, sessionID string) (string, bool) {
 	return p, err == nil
 }
 
-// ParseTranscript makes each line a note.
+// ParseTranscript makes each line a note, except a JSON line
+// {"user": text}, what was typed in (a fleet message if it is one), and
+// {"assistant": text}, an answer.
 func (testAdapter) ParseTranscript(line []byte) []transcript.Entry {
+	var l struct{ User, Assistant *string }
+	if json.Unmarshal(line, &l) == nil {
+		switch {
+		case l.User != nil:
+			if e, ok := transcript.FleetEntry(*l.User); ok {
+				return []transcript.Entry{e}
+			}
+			return []transcript.Entry{{Kind: transcript.User, Text: *l.User}}
+		case l.Assistant != nil:
+			return []transcript.Entry{{Kind: transcript.Assistant, Text: *l.Assistant}}
+		}
+	}
 	return []transcript.Entry{{Kind: transcript.Note, Text: string(line)}}
 }
 

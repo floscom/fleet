@@ -264,3 +264,26 @@ func (c *Client) EditTasks(ctx context.Context, in *fleetv1.EditTasksRequest) (*
 	return unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EditTasks{EditTasks: in}},
 		(*fleetv1.ServerMessage).GetEditTasks)
 }
+
+// SendMessage sends a message to another agent (or to the agent working in
+// a folder, started for it if none does) and returns it with its receiver.
+func (c *Client) SendMessage(ctx context.Context, in *fleetv1.SendMessageRequest) (*fleetv1.SendMessageResponse, error) {
+	return unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_SendMessage{SendMessage: in}},
+		(*fleetv1.ServerMessage).GetSendMessage)
+}
+
+// WaitMessage waits until message id is answered or failed, or timeout
+// passed (0: no limit), and returns it as it is then.
+func (c *Client) WaitMessage(ctx context.Context, id string, timeout time.Duration) (*fleetv1.BusMessage, error) {
+	r, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_WaitMessage{WaitMessage: &fleetv1.WaitMessageRequest{Id: id, TimeoutMs: uint64(timeout.Milliseconds())}}},
+		(*fleetv1.ServerMessage).GetWaitMessage)
+	return r.GetMessage(), err
+}
+
+// ListMessages lists the messages from or to agent (all if ""), newest
+// first, at most limit (0: all).
+func (c *Client) ListMessages(ctx context.Context, agent string, limit int) ([]*fleetv1.BusMessage, error) {
+	r, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_ListMessages{ListMessages: &fleetv1.ListMessagesRequest{Agent: agent, Limit: uint32(limit)}}},
+		(*fleetv1.ServerMessage).GetListMessages)
+	return r.GetMessages(), err
+}

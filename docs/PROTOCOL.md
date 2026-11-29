@@ -1030,6 +1030,65 @@ effort the adapter does not offer);
 - Errors: `INVALID_ARGUMENT` (empty `agent` or op, the agent is not
   running or its adapter reports no activity state, an empty or too long
   message, a full queue); `NOT_FOUND` (agent, or no message with that id).
+- A queued message that another agent sent (`SendMessageRequest`) has
+  `message` (its `BusMessage` id) and `from` (the sender's name, empty for
+  a person); `reply` marks the answer to a message this agent sent, `from`
+  then naming who answered. Its `text` is the bare message: the daemon
+  types it wrapped in a `<fleet-message>` tag. Removing it fails the
+  message.
+
+**`SendMessageRequest{from, to, text, start, new_agent, no_reply}` → `SendMessageResponse{message, agent}`**
+
+- Agents message each other through the daemon (`fleet msg`). `from` is
+  the sending agent's id (`FLEET_AGENT_ID` in its session), empty for a
+  person. The receiver is `to` (a live agent's id or name; else a root's
+  name means that root's folder) or the folder in `start` (`root` +
+  `path`, or `absolute_path`): the live agent whose `path` it is, other
+  than the sender, or of several the one the sender last wrote to (else
+  `INVALID_ARGUMENT` naming them). With none, or `new_agent`, the daemon
+  starts one with `start`'s adapter (default: the sender's, else
+  `claude`), name, model, effort, isolation, branch, sandbox and extra
+  args, the message as its first prompt (or first queued message for
+  adapters without one); `BusMessage.started` says so. Agents started for
+  messages may start others only 3 deep (`PERMISSION_DENIED`).
+- The message joins the receiver's queue (`Agent.queue`, see
+  `EditQueueRequest`) and is typed in once it is done with its turn,
+  wrapped as
+  `<fleet-message id="…" from="<sender>" folder="…">text</fleet-message>`
+  plus a line telling the model that its answer goes back. When the
+  receiver is done with the turn the message started (IDLE for a few
+  seconds, no background workflow or subagent), its last answer after the
+  message in its transcript is the reply (`state` ANSWERED, `reply`). A
+  receiver that ends first, or a message taken off its queue, fails it
+  (FAILED, `state_detail`). With `no_reply`, the message is done once
+  typed in.
+- The reply goes to the clients waiting for it (`WaitMessageRequest`);
+  with none, a sending agent gets it as a queued message (`reply`) typed
+  in as `<fleet-message reply-to="…" from="<receiver>">`, a failure with
+  `failed="true"`. Replies are never answered in turn.
+- Transcript parsers turn a `<fleet-message>` user turn into a `message`
+  chat entry from the sender (`id` the message id; `text` "Reply" or
+  "Failed" for replies), or a `user` entry for one a person sent.
+- Errors: `INVALID_ARGUMENT` (empty, not UTF-8 or longer than 10000
+  characters, to oneself, an ambiguous folder, a full queue, a receiver
+  without activity state or, unless `no_reply`, without a transcript);
+  `NOT_FOUND` (sender, agent or root, an ended agent); errors of
+  `RunAgentRequest` when one is started. Refused on a sandboxed agent's
+  hook socket.
+
+**`WaitMessageRequest{id, timeout_ms}` → `WaitMessageResponse{message}`**
+
+- Answers once the message is ANSWERED or FAILED, or after `timeout_ms`
+  (0: no limit) with the message as it is then. It does not hold up the
+  connection's other requests. While a client waits, the reply goes to it
+  instead of into the sender's session; if the client leaves first, it
+  goes there after all. Errors: `NOT_FOUND`.
+
+**`ListMessagesRequest{agent, limit}` → `ListMessagesResponse{messages}`**
+
+- The messages from or to `agent` (all if empty), newest first, at most
+  `limit` (0: all). The daemon keeps the last 500, for 7 days. Errors:
+  `NOT_FOUND` (agent).
 
 **`ListTaskSourcesRequest{}` → `ListTaskSourcesResponse{sources}`**
 

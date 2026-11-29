@@ -515,6 +515,10 @@ type QueuedMessage struct {
 	ID        string `json:"id"`
 	Text      string `json:"text"`
 	AddedAtMs int64  `json:"addedAtMs"`
+	// From is the agent that sent it with fleet msg; Reply marks its
+	// answer to a message this agent sent.
+	From  string `json:"from,omitempty"`
+	Reply bool   `json:"reply,omitempty"`
 }
 
 // GitStatus is the git state of an agent's checkout (fleetv1.GitStatus).
@@ -629,7 +633,7 @@ func agentOf(a *fleetv1.Agent) Agent {
 		QueuePaused:     a.QueuePaused,
 	}
 	for _, q := range a.Queue {
-		out.Queue = append(out.Queue, QueuedMessage{ID: q.Id, Text: q.Text, AddedAtMs: q.AddedAtMs})
+		out.Queue = append(out.Queue, QueuedMessage{ID: q.Id, Text: q.Text, AddedAtMs: q.AddedAtMs, From: q.From, Reply: q.Reply})
 	}
 	if t := a.Task; t != nil {
 		out.Task = &AgentTask{Source: t.Source, Kind: t.Kind, Key: t.Key, Title: t.Title, URL: t.Url, Keys: t.Keys}

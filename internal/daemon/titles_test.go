@@ -44,6 +44,17 @@ func TestApplyTitle(t *testing.T) {
 	if !a.applyTitle(f) || a.Title != "Fix the tests" || !a.TitleFromPrompt {
 		t.Fatalf("from the first message: %+v", a)
 	}
+	// A message from another agent starts one too; a reply or a
+	// subagent's report does not.
+	var g titleFind
+	g.read([]transcript.Entry{
+		{Kind: transcript.Message, ID: "m1", Name: "web", Text: "Reply", Output: "8080"},
+		{Kind: transcript.Message, Name: "a55", Output: "a report"},
+		{Kind: transcript.Message, ID: "m2", Name: "api", Output: "Add the Pro plan. Then deploy."},
+	})
+	if g.first != "Add the Pro plan" {
+		t.Fatalf("from a fleet message: %q", g.first)
+	}
 	if a.applyTitle(titleFind{first: "something later"}) || a.Title != "Fix the tests" {
 		t.Fatalf("a later message replaced it: %+v", a)
 	}

@@ -60,7 +60,8 @@ type Entry struct {
 	Kind string `json:"kind"`
 	// ID links a Result or a Task to its Tool. It is set only on Tool
 	// entries whose output comes later, in a Result: a Tool with an ID and
-	// no Result yet is still running.
+	// no Result yet is still running. On a fleet message (FleetEntry) it is
+	// the message's id.
 	ID string `json:"id,omitempty"`
 	// Name is the tool's name; for a Task, how it ended.
 	Name string `json:"name,omitempty"`

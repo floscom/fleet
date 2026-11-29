@@ -35,6 +35,11 @@ func (t *titleFind) read(entries []transcript.Entry) {
 			if t.first == "" {
 				t.first = promptTitle(e.Text)
 			}
+		case transcript.Message:
+			// A request from another agent (fleet msg), not a reply.
+			if t.first == "" && e.ID != "" && e.Text == "" {
+				t.first = promptTitle(e.Output)
+			}
 		}
 	}
 }

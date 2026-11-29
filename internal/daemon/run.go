@@ -67,6 +67,10 @@ type launchExtra struct {
 	instructions string
 	// mcp servers are given to adapters with Capabilities.MCPServers.
 	mcp []adapter.MCPServer
+	// startedBy is the agent that starts this one for a message, depth
+	// its agentRec.Depth (bus.go).
+	startedBy string
+	depth     int
 }
 
 // run validates a RunAgentRequest, reserves the agent in the registry, then
@@ -194,7 +198,7 @@ func (m *manager) runWith(ctx context.Context, req *fleetv1.RunAgentRequest, x l
 		TmuxSession: tmux.SessionName(id), busy: true,
 		Sandbox: sb, CloneURL: cloneURL,
 		Model: req.GetModel(), Effort: req.GetEffort(),
-		Task: x.task,
+		Task: x.task, StartedBy: x.startedBy, Depth: x.depth,
 	}
 	if sb == sandboxDocker {
 		a.Container = containerName(cfg, id)
@@ -318,6 +322,10 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 	extra := append(slices.Clone(cfg.Adapters[ad.ID()].Args), req.GetExtraArgs()...)
 	prompt, instructions, mcp := req.GetPrompt(), x.instructions, x.mcp
 	caps := ad.Capabilities()
+	if caps.Instructions && !sandboxed {
+		// A sandboxed agent cannot reach the daemon to send messages.
+		instructions = strings.TrimSpace(instructions + "\n\n" + busNote(a.Name))
+	}
 	if instructions != "" && !caps.Instructions {
 		prompt = strings.TrimSpace(instructions + "\n\n" + prompt)
 		instructions = ""
@@ -358,6 +366,19 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 	env["FLEET_AGENT_ID"] = a.ID
 	env["FLEET_SOCKET"] = config.SocketPath()
 	env["FLEET_HOME"] = config.Path()
+	if !sandboxed {
+		// `fleet` in the agent's shell is this daemon's own binary, the
+		// one that speaks its protocol (fleet msg, bus.go).
+		if dir, err := agentBinDir(fleetBin); err != nil {
+			d.log.Warn("no fleet command for the agent", "err", err)
+		} else {
+			path := env["PATH"]
+			if path == "" {
+				path = os.Getenv("PATH")
+			}
+			env["PATH"] = dir + string(os.PathListSeparator) + path
+		}
+	}
 	argv, unset := spec.Argv, spec.UnsetEnv
 	if sandboxed {
 		if err := m.openHookSocket(a.ID, stateDir); err != nil {

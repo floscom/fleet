@@ -257,6 +257,9 @@ func userText(s string) []transcript.Entry {
 	if strings.HasPrefix(s, workflowTask) {
 		s = framed(s)
 	}
+	if e, ok := transcript.FleetEntry(s); ok {
+		return []transcript.Entry{e}
+	}
 	if es := peerMessages(s); es != nil {
 		return es
 	}

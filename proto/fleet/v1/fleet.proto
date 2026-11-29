@@ -79,6 +79,11 @@ message ClientMessage {
     InterruptAgentRequest interrupt_agent = 44;
     EditQueueRequest edit_queue = 45;
 
+    // Messages between agents (fleet msg)
+    SendMessageRequest send_message = 46;
+    WaitMessageRequest wait_message = 47;
+    ListMessagesRequest list_messages = 48;
+
     // Terminal streaming
     AttachRequest attach = 40;
     TerminalInput terminal_input = 41;
@@ -139,6 +144,9 @@ message ServerMessage {
     SetNoteResponse set_note = 39;
     InterruptAgentResponse interrupt_agent = 44;
     EditQueueResponse edit_queue = 45;
+    SendMessageResponse send_message = 46;
+    WaitMessageResponse wait_message = 47;
+    ListMessagesResponse list_messages = 48;
 
     AttachResponse attach = 40;
     // Pushed while attached (id 0).
@@ -831,6 +839,12 @@ message QueuedMessage {
   string id = 1;
   string text = 2;
   int64 added_at_ms = 3;
+  // Set for a message from another agent (SendMessageRequest): its
+  // BusMessage id, and the sending agent's name ("" for a person). A
+  // reply's text is the answer it brings.
+  string message = 4;
+  string from = 5;
+  bool reply = 6;
 }
 
 // GitStatus is the git state of an agent's checkout. The daemon reads it
@@ -1116,6 +1130,110 @@ message EditQueueRequest {
 }
 message EditQueueResponse {
   Agent agent = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Messages between agents
+// ---------------------------------------------------------------------------
+
+// A message one agent sends another through the daemon (`fleet msg`). The
+// daemon queues it for the receiver (Agent.queue), types it in once the
+// receiver is done with its turn, and takes the receiver's last answer of
+// the turn the message started as the reply. The reply goes to whoever
+// waits for it (WaitMessageRequest), else into the sender's session, the
+// same way. A reply is never answered in turn.
+message BusMessage {
+  // Daemon-assigned, e.g. "m1a2b3c4".
+  string id = 1;
+  // The sending agent's id and name; empty for a person (the CLI outside
+  // any agent).
+  string from = 2;
+  string from_name = 3;
+  // The receiving agent's id and name.
+  string to = 4;
+  string to_name = 5;
+  string text = 6;
+  BusMessageState state = 7;
+  // Why it failed.
+  string state_detail = 8;
+  // The receiver was started for this message.
+  bool started = 9;
+  // No reply is wanted: the receiver's answer stays with it.
+  bool no_reply = 10;
+  int64 created_at_ms = 11;
+  // When it was typed into the receiver's session; 0 while queued.
+  int64 delivered_at_ms = 12;
+  int64 answered_at_ms = 13;
+  // The receiver's answer, once ANSWERED; empty when its turn ended
+  // without text.
+  string reply = 14;
+}
+
+enum BusMessageState {
+  BUS_MESSAGE_STATE_UNSPECIFIED = 0;
+  // In the receiver's queue, waiting for it to finish its turn.
+  BUS_MESSAGE_STATE_QUEUED = 1;
+  // Typed into the receiver's session; it works on it.
+  BUS_MESSAGE_STATE_DELIVERED = 2;
+  // The receiver's turn on it ended; see reply. A no_reply message is
+  // done once delivered.
+  BUS_MESSAGE_STATE_ANSWERED = 3;
+  // The receiver ended, or the message was taken off its queue, before
+  // it answered.
+  BUS_MESSAGE_STATE_FAILED = 4;
+}
+
+// Sends a message to an agent: a live agent by id or name, or the agent
+// working in a folder. With a folder, the daemon picks the live agent
+// whose folder (Agent.path) it is, other than the sender: the one the
+// sender last wrote to if several, refusing to guess between others;
+// with none (or new_agent), it starts one there with start's settings.
+message SendMessageRequest {
+  // The sending agent's id (FLEET_AGENT_ID in its session); empty for a
+  // person.
+  string from = 1;
+  // The receiving agent, by id or name. When empty, or when no live agent
+  // has this name and it names a root, the folder in start is used.
+  string to = 2;
+  string text = 3;
+  // The folder (root + path, or absolute_path) and, for an agent started
+  // for the message, its adapter (default: the sender's, else claude),
+  // name, model, effort, isolation and branch. Its prompt is ignored.
+  RunAgentRequest start = 4;
+  // Start a new agent in the folder even if one works there.
+  bool new_agent = 5;
+  // Want no reply.
+  bool no_reply = 6;
+}
+message SendMessageResponse {
+  BusMessage message = 1;
+  // The receiver, as it is now.
+  Agent agent = 2;
+}
+
+// Waits until a message is answered or failed, or timeout_ms passed, and
+// returns it as it is then. While a client waits, the reply goes to it
+// instead of into the sender's session; a client that leaves before the
+// reply lets it go there again.
+message WaitMessageRequest {
+  string id = 1;
+  // 0: no limit.
+  uint64 timeout_ms = 2;
+}
+message WaitMessageResponse {
+  BusMessage message = 1;
+}
+
+// Lists messages, newest first. The daemon keeps the last 500, for up to
+// 7 days.
+message ListMessagesRequest {
+  // Only those from or to this agent (id or name); empty for all.
+  string agent = 1;
+  // At most this many; 0 for all.
+  uint32 limit = 2;
+}
+message ListMessagesResponse {
+  repeated BusMessage messages = 1;
 }
 
 // Reads, fetches, pulls or pushes an agent's checkout with git on the

@@ -51,6 +51,12 @@ type queued struct {
 	ID        string `json:"id"`
 	Text      string `json:"text"`
 	AddedAtMs int64  `json:"added_at_ms"`
+	// Message is set for a message from another agent (bus.go): its id,
+	// and From the sender's name. Reply marks the reply to a message the
+	// agent sent, From then being who answered.
+	Message string `json:"message,omitempty"`
+	From    string `json:"from,omitempty"`
+	Reply   bool   `json:"reply,omitempty"`
 }
 
 func queueProto(q []queued) []*fleetv1.QueuedMessage {
@@ -59,7 +65,7 @@ func queueProto(q []queued) []*fleetv1.QueuedMessage {
 	}
 	out := make([]*fleetv1.QueuedMessage, len(q))
 	for i, m := range q {
-		out[i] = &fleetv1.QueuedMessage{Id: m.ID, Text: m.Text, AddedAtMs: m.AddedAtMs}
+		out[i] = &fleetv1.QueuedMessage{Id: m.ID, Text: m.Text, AddedAtMs: m.AddedAtMs, Message: m.Message, From: m.From, Reply: m.Reply}
 	}
 	return out
 }
@@ -102,7 +108,11 @@ func (m *manager) editQueue(req *fleetv1.EditQueueRequest) (*fleetv1.Agent, erro
 		if i < 0 {
 			return nil, errf(codeNotFound, "no queued message %q", op.Remove)
 		}
+		gone := a.Queue[i]
 		a.Queue = slices.Delete(a.Queue, i, i+1)
+		if gone.Message != "" && !gone.Reply {
+			m.busUnqueuedLocked(gone.Message)
+		}
 	case *fleetv1.EditQueueRequest_Paused:
 		a.QueuePaused = op.Paused
 	default:
@@ -144,6 +154,7 @@ func (m *manager) queueLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		m.checkMessages(ctx)
 		m.sendQueued(ctx)
 	}
 }
@@ -217,11 +228,12 @@ func (m *manager) sendNext(ctx context.Context, id string) {
 	a.Queue = slices.Delete(a.Queue, 0, 1)
 	a.queueSent = time.Now()
 	m.queueChangedLocked(a)
+	text := m.queuedTextLocked(next)
 	m.mu.Unlock()
 
 	sctx, cancel := context.WithTimeout(ctx, queueTyping)
 	defer cancel()
-	if err := m.d.tmux.SendText(sctx, session, next.Text, true); err != nil {
+	if err := m.d.tmux.SendText(sctx, session, text, true); err != nil {
 		m.d.log.Warn("sending a queued message failed", "agent", id, "err", err)
 		m.mu.Lock()
 		if a, ok := m.agents[id]; ok && a.live() && len(a.Queue) < maxQueue {
@@ -230,6 +242,11 @@ func (m *manager) sendNext(ctx context.Context, id string) {
 		}
 		m.mu.Unlock()
 		return
+	}
+	if next.Message != "" && !next.Reply {
+		m.mu.Lock()
+		m.busDeliveredLocked(next.Message)
+		m.mu.Unlock()
 	}
 	m.d.log.Info("sent a queued message", "agent", id)
 }

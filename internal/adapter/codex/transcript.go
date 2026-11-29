@@ -289,7 +289,11 @@ func userMessage(parts []part) []transcript.Entry {
 	if len(texts) == 0 {
 		return nil
 	}
-	return []transcript.Entry{{Kind: transcript.User, Text: transcript.Clip(strings.Join(texts, "\n"), transcript.MaxText)}}
+	text := strings.Join(texts, "\n")
+	if e, ok := transcript.FleetEntry(text); ok {
+		return []transcript.Entry{e}
+	}
+	return []transcript.Entry{{Kind: transcript.User, Text: transcript.Clip(text, transcript.MaxText)}}
 }
 
 // answers turns a question reply into its answers, one per line; other

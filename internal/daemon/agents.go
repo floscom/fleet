@@ -104,6 +104,11 @@ type agentRec struct {
 	// Task is the ticket of a task tracker the agent was started for
 	// (tasks.go), nil if none.
 	Task *agentTask `json:"task,omitempty"`
+	// StartedBy is the agent that started this one for a message (bus.go),
+	// and Depth how many such starts led to it: 0 for an agent a person
+	// started.
+	StartedBy string `json:"started_by,omitempty"`
+	Depth     int    `json:"depth,omitempty"`
 
 	// limit is the usage limit that stopped the agent (limits.go).
 	limit *fleetv1.UsageLimit
@@ -240,6 +245,13 @@ type manager struct {
 	// gitLocks serialize git work on each checkout directory (git.go).
 	gitMu    sync.Mutex
 	gitLocks map[string]*sync.Mutex
+
+	// bus holds the messages between agents by id, saved to busPath, and
+	// busWaiters the clients waiting for their replies (bus.go); guarded
+	// by mu.
+	bus        map[string]*busMsg
+	busPath    string
+	busWaiters map[string]map[*busWaiter]struct{}
 }
 
 // readyLocked clears a's busy flag and stamps it with a new ready generation.
@@ -255,6 +267,9 @@ func newManager(d *daemon) (*manager, error) {
 		agents:  map[string]*agentRec{},
 		subs:    map[*subscriber]struct{}{},
 		hookLns: map[string]net.Listener{},
+	}
+	if err := m.loadBus(); err != nil {
+		return nil, err
 	}
 	b, err := os.ReadFile(m.path)
 	if errors.Is(err, fs.ErrNotExist) {

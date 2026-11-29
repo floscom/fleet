@@ -61,6 +61,8 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 		case *fleetv1.ClientMessage_Ping:
 		case *fleetv1.ClientMessage_Hook:
 			msg.Hook.AgentId = c.hookAgent
+		case *fleetv1.ClientMessage_SendMessage, *fleetv1.ClientMessage_WaitMessage, *fleetv1.ClientMessage_ListMessages:
+			return errf(codeDenied, "an agent in a sandbox cannot send messages to other agents")
 		default:
 			return errf(codeDenied, "this socket only accepts hook events")
 		}
@@ -214,6 +216,20 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 			return err
 		}
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_EditQueue{EditQueue: &fleetv1.EditQueueResponse{Agent: a}}})
+	case *fleetv1.ClientMessage_SendMessage:
+		b, a, err := d.agents.sendMessage(c.ctx, msg.SendMessage)
+		if err != nil {
+			return err
+		}
+		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_SendMessage{SendMessage: &fleetv1.SendMessageResponse{Message: b, Agent: a}}})
+	case *fleetv1.ClientMessage_WaitMessage:
+		return c.handleWaitMessage(id, msg.WaitMessage)
+	case *fleetv1.ClientMessage_ListMessages:
+		list, err := d.agents.listMessages(msg.ListMessages.GetAgent(), int(msg.ListMessages.GetLimit()))
+		if err != nil {
+			return err
+		}
+		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_ListMessages{ListMessages: &fleetv1.ListMessagesResponse{Messages: list}}})
 	case *fleetv1.ClientMessage_SetNote:
 		a, err := d.agents.setNote(msg.SetNote.GetAgent(), msg.SetNote.GetNote())
 		if err != nil {
@@ -250,6 +266,27 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Hook{Hook: &fleetv1.HookResponse{Output: out}}})
 	}
 	return errf(codeInvalid, "unsupported message %T", m.GetMsg())
+}
+
+// handleWaitMessage waits for a message's reply without holding up the
+// connection's other requests: the connection's end (its context) is
+// what tells the bus that nobody waits any more.
+func (c *conn) handleWaitMessage(id uint64, req *fleetv1.WaitMessageRequest) error {
+	if id == 0 {
+		return errf(codeInvalid, "a wait needs a request id")
+	}
+	timeout := time.Duration(req.GetTimeoutMs()) * time.Millisecond
+	go func() {
+		b, taken, err := c.d.agents.waitMessage(c.ctx, req.GetId(), timeout)
+		if err != nil {
+			code, msg := errorCode(err)
+			c.sendError(id, code, msg)
+			return
+		}
+		err = c.send(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_WaitMessage{WaitMessage: &fleetv1.WaitMessageResponse{Message: b}}})
+		taken(err == nil && c.ctx.Err() == nil)
+	}()
+	return nil
 }
 
 // reply sends a response with the request id. A write failure closes the

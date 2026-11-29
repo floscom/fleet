@@ -27,6 +27,9 @@ machines on the same LAN start, watch, stop and type into them.
   or join several daemons into one fleet with a shared key.
 - **Shared skills** — drop a skill into `~/.fleet/skills` and every machine
   of the fleet has it, for Claude Code, Codex and Gemini CLI alike.
+- **Agents talk to each other** — `fleet msg ~/code/website "..."` hands
+  work to the agent in another folder (or starts one there) and brings its
+  answer back, into the asking agent's session or to `--wait`.
 - **Git-aware isolation** — each agent gets its own worktree by default, or
   runs pinned in a shared folder; `--clone` spins up a fresh checkout from
   any repo.
@@ -192,6 +195,8 @@ address. Without it, commands talk to the local daemon.
 | `fleet interrupt <agent>...` | Interrupt the turn agents are working on, as Esc does; they keep running. |
 | `fleet kill <agent>... [--rm-worktree] [--force] [--forget]` | Stop agents; optionally remove their worktree or clone and history entry. |
 | `fleet queue add\|ls\|rm\|pause\|resume <agent> ...` | Queue messages for an agent; the daemon sends the next one each time it finishes a turn. |
+| `fleet msg <agent\|folder> <text...> [--wait [--timeout D]] [--new] [--no-reply]` | Send a [message to another agent](#messages-between-agents), or to the agent working in a folder (started for it if none runs), and get its answer back. For a new agent: `--agent`, `--name`, `--model`, `--effort`, `--pinned`, `--worktree`. |
+| `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
@@ -252,6 +257,47 @@ with the daemon's own git credentials into `~/.fleet/clones/<name>`, then
 checking out `--branch` (the remote branch if it exists, else a new one,
 default `fleet/<name>`). `fleet kill --rm-worktree` deletes the clone too,
 unless it has uncommitted or unpushed work.
+
+### Messages between agents
+
+An agent can hand work to the agent of another folder, or ask it
+something, with `fleet msg`; the daemon is the message bus. Say the agent
+in `~/code/auditshield` changed an API and the website must follow:
+
+```sh
+fleet msg ~/code/auditshield-website "The /v2/plans endpoint now returns yearly prices too: show them on the pricing page."
+fleet msg claude-auditshield-website-1 "Which API version does the site call?" --wait
+```
+
+- **Who gets it.** A name or id is that agent. A folder (a path, `root:path`
+  or a root's name) is the agent working there, other than the sender: the
+  only one, or the one the sender wrote to last; with several others fleet
+  asks for a name. If none works there, fleet starts one for the message
+  (the sender's agent CLI, else Claude Code; `--agent`, `--model`, ... change
+  that), with the message as its first prompt; `--new` always starts one.
+- **When it goes in.** The message joins the receiver's queue and is typed
+  in once it is done with its turn, wrapped in a `<fleet-message>` tag that
+  says who sent it and that the answer goes back. The dashboard shows it as
+  a message from the sender, and in the queue as "from <sender>".
+- **The answer.** When the receiver is done with the turn the message
+  started (idle, nothing running in its background), its last answer of
+  that turn is the reply. Sent from an agent, the reply comes into the
+  sender's session as a new message, so the sender can go on working or end
+  its turn. `--wait` waits for it instead and prints it (exit 0; 1 if the
+  receiver ended first, 2 after `--timeout`); a wait that stops early leaves
+  the reply to the session again. From a terminal outside any agent, the
+  reply waits in `fleet msgs <id>`. `--no-reply` wants none.
+- **No ping-pong.** A reply is never answered in turn. Agents fleet started
+  for messages may start others only three deep; messaging running agents
+  is not limited.
+- **Agents know.** Every Claude Code and Codex agent fleet starts is told in
+  its system prompt that it runs in fleet and how to use `fleet msg`, and
+  finds this daemon's own `fleet` first on its `PATH` (`~/.fleet/bin`).
+- **Limits.** Agents on this machine only for now (`fleet -H other msg ...`
+  sends as a person, and only `--wait` gets the reply), and not from Docker
+  sandboxes. The receiver must report the end of its turns and keep a
+  transcript fleet can read (Claude Code, Codex, Gemini CLI). The daemon
+  keeps the last 500 messages, for 7 days.
 
 ### Docker sandbox
 

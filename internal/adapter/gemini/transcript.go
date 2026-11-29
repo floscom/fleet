@@ -127,6 +127,10 @@ func (g *gemini) ParseTranscript(line []byte) []transcript.Entry {
 		case strings.HasPrefix(text, "/"):
 			return []transcript.Entry{{Kind: transcript.Note, Text: transcript.Clip(text, transcript.MaxText), TimeMs: ts}}
 		}
+		if e, ok := transcript.FleetEntry(text); ok {
+			e.TimeMs = ts
+			return []transcript.Entry{e}
+		}
 		return []transcript.Entry{{Kind: transcript.User, Text: transcript.Clip(text, transcript.MaxText), TimeMs: ts}}
 	case "gemini":
 		if len(r.ToolCalls) == 0 {

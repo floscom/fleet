@@ -3033,6 +3033,7 @@
         h('span', 'grow', `${q.length} queued · `, a.queuePaused ? 'paused' : `the next goes in once ${short} is done`), resume),
       h('ol', 'queue-list', q.map((m, i) => h('li', 'queue-item',
         h('span', 'queue-n', String(i + 1)),
+        m.from ? h('span', 'queue-from', m.reply ? `${m.from}’s answer` : `from ${m.from}`) : null,
         h('span', { class: 'queue-text', title: m.text }, m.text),
         iconBtn('x', `Remove “${m.text.length > 40 ? m.text.slice(0, 40) + '…' : m.text}” from the queue`, () => editQueue({ remove: m.id })))))));
   }
