@@ -270,8 +270,8 @@ func TestEnvAndSingleWordArgv(t *testing.T) {
 	}
 	err := tm.NewSession(ctx, NewSessionOptions{
 		Name:     name,
-		Argv:     []string{"sh", "-c", `printf '[%s][%s]\n' "$FOO" "${FLEET_TEST_UNSET-unset}"; exit 0`},
-		Env:      map[string]string{"FOO": "b a;r"},
+		Argv:     []string{"sh", "-c", `printf '[%s][%s][%s]\n' "$FOO" "${FLEET_TEST_UNSET-unset}" "${PATH%%:*}"; exit 0`},
+		Env:      map[string]string{"FOO": "b a;r", "PATH": "/fleet-test-bin:" + os.Getenv("PATH")},
 		UnsetEnv: []string{"FLEET_TEST_UNSET"},
 	})
 	if err != nil {
@@ -280,7 +280,7 @@ func TestEnvAndSingleWordArgv(t *testing.T) {
 	waitFor(t, "output", func() bool {
 		// The dead-pane notice scrolls output into history; capture it all.
 		out, _ := exec.Command("tmux", "-L", tm.Socket, "capture-pane", "-p", "-S", "-", "-t", "="+name+":").Output()
-		return strings.Contains(string(out), "[b a;r][unset]")
+		return strings.Contains(string(out), "[b a;r][unset][/fleet-test-bin]")
 	})
 	waitFor(t, "literal argv dead", func() bool {
 		p, ok := find(t, tm, lit)

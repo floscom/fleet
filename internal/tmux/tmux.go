@@ -46,7 +46,7 @@ type NewSessionOptions struct {
 	Name     string
 	Cwd      string
 	Argv     []string          // exec'd directly, no shell
-	Env      map[string]string // set in the session environment (-e)
+	Env      map[string]string // set in the session environment (-e); PATH via env(1)
 	UnsetEnv []string          // run via `env -u VAR ...` prefix
 	Cols     int               // default 200
 	Rows     int               // default 50
@@ -101,13 +101,20 @@ func (t *Tmux) NewSession(ctx context.Context, o NewSessionOptions) error {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		args = append(args, "-e", escapeArg(k+"="+o.Env[k]))
+		if k != "PATH" {
+			args = append(args, "-e", escapeArg(k+"="+o.Env[k]))
+		}
 	}
 	// Always go through env(1): tmux hands a single-word command to
 	// /bin/sh -c, and env guarantees argv is exec'd directly.
 	args = append(args, "--", "env")
 	for _, v := range o.UnsetEnv {
 		args = append(args, "-u", escapeArg(v))
+	}
+	// tmux gives a new pane the PATH of the client that made it, not the
+	// session's: env(1) sets it.
+	if p, ok := o.Env["PATH"]; ok {
+		args = append(args, escapeArg("PATH="+p))
 	}
 	for _, v := range o.Argv {
 		args = append(args, escapeArg(v))
