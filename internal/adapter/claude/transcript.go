@@ -253,7 +253,7 @@ func userContent(raw json.RawMessage) []transcript.Entry {
 // Only a tag at the very start counts, so a prompt that merely mentions one
 // stays a prompt.
 func userText(s string) []transcript.Entry {
-	s = strings.TrimSpace(stripTag(s, "system-reminder"))
+	s = unpaste(strings.TrimSpace(stripTag(s, "system-reminder")))
 	if strings.HasPrefix(s, workflowTask) {
 		s = framed(s)
 	}
@@ -291,6 +291,30 @@ func userText(s string) []transcript.Entry {
 		return output(s, "bash-stdout", "bash-stderr")
 	}
 	return []transcript.Entry{{Kind: transcript.User, Text: transcript.Clip(s, transcript.MaxText)}}
+}
+
+// pasteOpen starts a pasted text: Claude Code records a bracketed paste
+// (multi-line text from fleet, the dashboard or a terminal) inside
+// <pasted_content id="..."> ... </pasted_content id="...">.
+var pasteOpen = regexp.MustCompile(`^<pasted_content(?:\s+id="[^"]*")?>`)
+
+// unpaste returns the pasted text of a message that is one paste and
+// nothing else, else s.
+func unpaste(s string) string {
+	open := pasteOpen.FindString(s)
+	if open == "" {
+		return s
+	}
+	rest := s[len(open):]
+	end := strings.LastIndex(rest, "</pasted_content")
+	if end < 0 || strings.Contains(rest[:end], "<pasted_content") {
+		return s
+	}
+	tail := rest[end:]
+	if gt := strings.IndexByte(tail, '>'); gt < 0 || strings.TrimSpace(tail[gt+1:]) != "" {
+		return s
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 // workflowTask starts the task of a workflow agent.
