@@ -37,7 +37,11 @@ component), `theme.js` (applies the theme before the first paint) and
 - Organizing idea: a session is a chat with an agent. Its avatar is the agent
   CLI's logo; its state is a badge on the avatar, like presence in a
   messenger. Notes are sticky notes on the row and pinned in the chat.
-- Views: Sessions (sidebar) · Chat · New session · Devices · Settings.
+- Views: Sessions (sidebar) · Chat · New session · Pull requests ·
+  Devices · Settings. Pull requests sorts what the sessions opened by what
+  each needs (ready to merge, needs a look, waiting) so merging is a scan
+  and a tap; a link under New session (an icon with the count on phones)
+  leads there.
   Devices holds machines (health, plan usage, folders) and paired apps;
   everywhere else a machine is a dot with its name.
 

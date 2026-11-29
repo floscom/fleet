@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -36,6 +37,9 @@ var (
 	// looked up; pullRefreshIdle the same for a finished agent.
 	pullRefresh     = time.Minute
 	pullRefreshIdle = 10 * time.Minute
+	// refreshFresh: a refresh (refreshPulls) skips the pull requests looked
+	// up this recently (two pages asking at once).
+	refreshFresh = 15 * time.Second
 )
 
 const (
@@ -49,6 +53,11 @@ const (
 	// ghTimeout bounds one gh command; mergeTimeout a whole merge.
 	ghTimeout    = 30 * time.Second
 	mergeTimeout = 90 * time.Second
+	// A refresh (refreshPulls) looks up at most refreshMax pull requests,
+	// refreshParallel at once, within refreshTimeout.
+	refreshMax      = 60
+	refreshParallel = 4
+	refreshTimeout  = 75 * time.Second
 )
 
 // prScan is how far an agent's transcript was read for pull requests.
@@ -348,6 +357,55 @@ func (m *manager) lookUpPulls(ctx context.Context, now time.Time) {
 		}
 		m.lookUpPull(ctx, d.id, d.url)
 	}
+}
+
+// refreshPulls looks up every open pull request of every agent now, a few
+// at a time, and returns the agents that have pull requests: a client's
+// Refresh. The lookups go on if ctx ends (the page left), up to
+// refreshTimeout, so no lookup is left failed with "context canceled".
+func (m *manager) refreshPulls(ctx context.Context) []*fleetv1.Agent {
+	type due struct{ id, url string }
+	var list []due
+	now := time.Now()
+	m.mu.Lock()
+	for _, a := range m.sortedLocked() {
+		for _, p := range a.PullRequests {
+			switch p.State {
+			case fleetv1.PullRequestState_PULL_REQUEST_STATE_MERGED, fleetv1.PullRequestState_PULL_REQUEST_STATE_CLOSED:
+				continue
+			}
+			if now.Sub(time.UnixMilli(p.CheckedAtMs)) >= refreshFresh {
+				list = append(list, due{a.ID, p.Url})
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(list) > refreshMax {
+		list = list[:refreshMax]
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+	defer cancel()
+	sem := make(chan struct{}, refreshParallel)
+	var wg sync.WaitGroup
+	for _, d := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if ctx.Err() == nil {
+				m.lookUpPull(ctx, d.id, d.url)
+			}
+		}()
+	}
+	wg.Wait()
+	var out []*fleetv1.Agent
+	for _, a := range m.list(true) {
+		if len(a.PullRequests) > 0 {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // lookUpPull looks up pull request url of agent id on GitHub and stores

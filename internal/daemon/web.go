@@ -190,6 +190,10 @@ func (s *webSource) MergePull(ctx context.Context, req *fleetv1.MergePullRequest
 	return p, webError(err)
 }
 
+func (s *webSource) RefreshPulls(ctx context.Context) []*fleetv1.Agent {
+	return s.d.agents.refreshPulls(ctx)
+}
+
 func (s *webSource) Git(ctx context.Context, req *fleetv1.GitRequest) (*fleetv1.GitResponse, error) {
 	r, err := s.d.agents.gitAction(ctx, req)
 	return r, webError(err)

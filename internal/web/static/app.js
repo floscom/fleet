@@ -37,7 +37,7 @@
 
   // What the page shows, and choices kept in this browser.
   const U = {
-    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams'
+    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs'
     key: '', // agent key of the session shown
     groupBy: load('fleet.groupBy', 'folder'),
     collapsed: new Set(load('fleet.collapsed', [])),
@@ -499,11 +499,11 @@
   // --------------------------------------------------------------- routes
   //
   // The address names the view: #/ (phones: the session list; desktops: a
-  // new session), #/new, #/devices, #/teams and #/s/<agent key>. A `fleet web`
+  // new session), #/new, #/devices, #/teams, #/prs and #/s/<agent key>. A `fleet web`
   // link's #token=... is taken before (takeLinkToken).
 
   function parseRoute() {
-    const m = /^#\/(s|new|devices|teams)(?:\/(.+))?$/.exec(location.hash);
+    const m = /^#\/(s|new|devices|teams|prs)(?:\/(.+))?$/.exec(location.hash);
     if (!m) return { view: 'home', key: '' };
     if (m[1] === 's') {
       let key = '';
@@ -539,9 +539,11 @@
     applyShell();
     renderSideList();
     renderSideFoot();
+    renderPRNav();
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
+    if (U.view === 'prs') autoRefreshPulls();
     if (changed && U.view !== 'home' && small()) $('main').focus({ preventScroll: true });
   }
 
@@ -566,6 +568,7 @@
     }
     if (U.view === 'devices') return renderDevices();
     if (U.view === 'teams') return renderTeams();
+    if (U.view === 'prs') return renderPulls();
     // Phones: the list is the screen; whatever main showed slides away.
     if (U.view === 'home' && small()) return;
     if (!admin) return lockedView(main);
@@ -726,6 +729,7 @@
       h('a', { class: 'brand', href: '#/', 'aria-label': 'fleet, home' }, wordmark()),
       h('span', 'spacer'),
       h('span', { class: 'on-phone', id: 'side-dots' }),
+      h('a', { class: 'icon-btn on-phone nav-ic', id: 'pr-nav-phone', href: '#/prs', 'aria-label': 'Pull requests', title: 'Pull requests' }, icon('pr'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { class: 'icon-btn on-phone', href: '#/teams', 'aria-label': 'Teams', title: 'Teams' }, icon('users')),
       iconBtn('settings', 'Settings', openSettings, { cls: 'on-phone' }),
       iconBtn('panel-left', 'Hide the sessions', () => toggleSide(false), { cls: 'not-phone' }));
@@ -754,6 +758,7 @@
     } }, icon('x', 'i-sm'));
     return h('div', 'side-tools',
       h('a', { id: 'new-btn', class: 'new-btn not-phone', href: '#/new', title: 'Start a session (N)' }, icon('plus'), 'New session', h('kbd', null, 'N')),
+      h('a', { id: 'pr-nav', class: 'nav-link not-phone', href: '#/prs', title: 'Pull requests' }, icon('pr'), h('span', 'grow', 'Pull requests'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Group sessions', title: 'Group sessions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => groupMenu(ev.currentTarget) }, icon('sliders', 'i-sm'))));
@@ -1835,6 +1840,355 @@
       repaintGit();
       renderChatHead();
     }
+  }
+
+  // ------------------------------------------------------ pull requests
+  //
+  // #/prs: the pull requests the sessions of every machine created, in one
+  // list sorted by what each needs: ready to merge, a look (conflicts,
+  // failing checks, changes asked for, blocked) or waiting (checks running,
+  // a draft). Each links to GitHub and to its session and merges from here.
+  // While the view shows, the open ones of a machine are looked up again
+  // once they are over PR_STALE_MS old (POST /api/pulls/refresh), and
+  // Refresh does it for all at once.
+
+  const PR_STALE_MS = 60000;
+  const PR_DONE_MS = 14 * DAY; // merged and closed ones are listed this long
+  const PR_DONE_MAX = 30;
+  const PV = {
+    busy: false, // a Refresh is going on
+    auto: new Map(), // machine ('' this one) -> when its open ones were last refreshed from here
+    ui: new Map(), // pull request URL -> {method, armed (ms), busy}
+    repo: '', // the repository shown, '' all
+    doneOpen: false, // the merged and closed ones show
+    sig: '', // what was drawn last: renderPullsSoon draws only changes
+  };
+  let prDelete = load('fleet.prDeleteBranch', false);
+
+  // pullList gathers the pull requests of every session, one entry per
+  // URL: the session that looked it up last carries it (and merges it);
+  // others that name it too come along in also.
+  function pullList() {
+    const byURL = new Map();
+    for (const { a, host } of allAgents()) {
+      for (const p of a.pullRequests || []) {
+        const cur = byURL.get(p.url);
+        if (!cur) byURL.set(p.url, { p, a, host, also: [] });
+        else if ((p.checkedAtMs || 0) > (cur.p.checkedAtMs || 0)) {
+          cur.also.push({ a: cur.a, host: cur.host });
+          Object.assign(cur, { p, a, host });
+        } else cur.also.push({ a, host });
+      }
+    }
+    return [...byURL.values()];
+  }
+
+  // prGroup sorts a pull request into the view's sections: 'ready',
+  // 'look', 'wait' or 'done'.
+  function prGroup(p) {
+    if (!prOpen(p)) return 'done';
+    if (p.state !== 'open') return 'wait'; // not looked up yet
+    if (p.mergeState === 'dirty' || p.checks === 'failing' || p.reviewDecision === 'changes_requested') return 'look';
+    if (p.draft || p.checks === 'pending') return 'wait';
+    if (p.mergeState === 'blocked' || p.mergeState === 'behind') return 'look';
+    return 'ready';
+  }
+
+  const PR_GROUPS = [
+    ['ready', 'Ready to merge'],
+    ['look', 'Needs a look'],
+    ['wait', 'Waiting'],
+  ];
+
+  // prCounts counts the open pull requests, and those ready to merge.
+  function prCounts(list) {
+    let open = 0;
+    let ready = 0;
+    for (const { p } of list) {
+      if (!prOpen(p)) continue;
+      open++;
+      if (prGroup(p) === 'ready') ready++;
+    }
+    return { open, ready };
+  }
+
+  // renderPRNav puts the counts on the sidebar's Pull requests links.
+  function renderPRNav() {
+    const { open, ready } = prCounts(pullList());
+    const say = open ? `${open} open` + (ready ? `, ${ready} ready to merge` : '') : 'none open';
+    for (const id of ['pr-nav', 'pr-nav-phone']) {
+      const el = $(id);
+      if (!el) continue;
+      el.setAttribute('aria-current', U.view === 'prs' ? 'page' : 'false');
+      el.setAttribute('aria-label', `Pull requests, ${say}`);
+      el.title = `Pull requests: ${say}`;
+      const n = el.querySelector('.nav-n');
+      n.textContent = open ? String(open) : '';
+      n.classList.toggle('ready', ready > 0);
+    }
+  }
+
+  // prSignals are a pull request's checks, conflicts and review, each a
+  // word in its color.
+  function prSignals(p) {
+    const out = [];
+    const sig = (cls, ic, text, title, href) => out.push(href
+      ? h('a', { class: 'sig ' + cls, href, target: '_blank', rel: 'noopener noreferrer', title }, icon(ic), text)
+      : h('span', { class: 'sig ' + cls, title }, icon(ic), text));
+    if (p.state !== 'open') {
+      if (p.state === 'merged') sig('sig-merged', 'merge', 'Merged', null);
+      else if (p.state === 'closed') sig('sig-bad', 'x', 'Closed without merging', null);
+      else if (p.detail) sig('sig-bad', 'alert', 'Could not look it up', p.detail);
+      else sig('sig-off', 'clock', 'Looking it up…', null);
+      return out;
+    }
+    const checks = p.url + '/checks';
+    if (p.checks === 'passing') sig('sig-ok', 'check', 'Checks pass', 'Open the checks on GitHub', checks);
+    else if (p.checks === 'failing') sig('sig-bad', 'x', 'Checks fail', 'Open the checks on GitHub', checks);
+    else if (p.checks === 'pending') sig('sig-warn', 'clock', 'Checks running', 'Open the checks on GitHub', checks);
+    else sig('sig-off', 'check', 'No checks', null);
+    if (p.mergeState === 'dirty') sig('sig-bad', 'alert', `Conflicts with ${p.baseBranch || 'the base'}`, 'Resolve them before it can merge');
+    else if (p.mergeState === 'behind') sig('sig-warn', 'arrow-down', `Behind ${p.baseBranch || 'the base'}`, 'The branch rules want it up to date first');
+    // Blocked while required checks run or a review is missing says no more.
+    else if (p.mergeState === 'blocked' && p.reviewDecision !== 'review_required' && p.checks !== 'pending') sig('sig-warn', 'lock', 'Blocked', 'The branch rules hold it back');
+    else if (['clean', 'has_hooks', 'unstable'].includes(p.mergeState)) sig('sig-ok', 'check', 'No conflicts', null);
+    if (p.reviewDecision === 'approved') sig('sig-ok', 'check', 'Approved', null);
+    else if (p.reviewDecision === 'changes_requested') sig('sig-bad', 'message', 'Changes requested', null);
+    else if (p.reviewDecision === 'review_required') sig('sig-warn', 'eye', 'Review required', null);
+    if (p.draft) sig('sig-off', 'pencil', 'Draft', 'Merging marks it ready for review first');
+    if (p.detail) sig('sig-bad', 'alert', 'Last lookup failed', p.detail);
+    return out;
+  }
+
+  // prWho names the session that made pull request x, where it runs and
+  // what it is doing.
+  function prWho(x) {
+    const { a, host } = x;
+    const k = stateKey(a);
+    const doing = { needs_input: ['t-needs_input', 'needs input'], working: ['t-working', 'working'], starting: ['t-starting', 'starting'], limit: ['t-limit', 'usage limit'], failed: ['t-failed', 'failed'], exited: ['', 'ended'] }[k];
+    return h('div', 'prv-who',
+      logo(a.adapter),
+      h('a', { class: 'trunc', href: chatHash(host, a.id), title: `Open the session ${label(a)}` }, label(a)),
+      host ? h('span', 'nowrap', '· ' + hostName(host)) : null,
+      doing ? h('span', 'nowrap ' + doing[0], '· ' + doing[1]) : null,
+      x.also.length ? h('span', { class: 'nowrap', title: x.also.map((o) => label(o.a)).join('\n') }, `· +${plural(x.also.length, 'session')}`) : null);
+  }
+
+  function prvRow(x) {
+    const { p } = x;
+    const g = prGroup(p);
+    const ui = PV.ui.get(p.url) || {};
+    const facts = [h('span', 'mono', `${p.repo}#${p.number}`)];
+    if (p.headBranch) facts.push(h('span', { class: 'mono trunc', title: `${p.headBranch} → ${p.baseBranch}` }, `${p.headBranch} → ${p.baseBranch}`));
+    if (p.changedFiles || p.additions || p.deletions) {
+      facts.push(h('a', { class: 'prv-diff', href: p.url + '/files', target: '_blank', rel: 'noopener noreferrer', title: 'Open the changes on GitHub' },
+        h('span', 'add', '+' + p.additions), ' ', h('span', 'del', '−' + p.deletions), ` · ${plural(p.changedFiles, 'file')}`));
+    }
+    if (p.state === 'merged' && p.mergedAtMs) facts.push(h('span', null, 'merged ', relTime(p.mergedAtMs, '', true)));
+    else if (p.createdAtMs) facts.push(h('span', null, 'opened ', relTime(p.createdAtMs, '', true)));
+
+    const acts = h('div', 'prv-acts',
+      h('a', { class: 'btn sm', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${p.repo}#${p.number} on GitHub` }, icon('external'), 'GitHub'));
+    if (admin && p.state === 'open') {
+      const methods = p.mergeMethods && p.mergeMethods.length ? p.mergeMethods : ['squash', 'merge', 'rebase'];
+      const method = methods.includes(ui.method) ? ui.method : methods[0];
+      if (methods.length > 1) {
+        acts.append(h('select', {
+          class: 'select', 'aria-label': `Merge method for #${p.number}`, 'data-focus': 'method-' + p.url, disabled: !!ui.busy,
+          onchange: (ev) => {
+            PV.ui.set(p.url, { ...PV.ui.get(p.url), method: ev.target.value, armed: 0 });
+            renderPulls();
+          },
+        }, methods.map((m) => h('option', { value: m, selected: m === method }, m))));
+      }
+      const armed = ui.armed && Date.now() - ui.armed < ARM_MS;
+      const conflicts = p.mergeState === 'dirty';
+      acts.append(h('button', {
+        type: 'button', class: 'btn sm' + (armed ? ' armed' : g === 'ready' ? ' primary' : ''), 'data-focus': 'merge-' + p.url,
+        disabled: !!ui.busy || conflicts,
+        title: conflicts ? 'It has conflicts: resolve them first' : p.draft ? 'Marks the draft ready for review, then merges it on GitHub'
+          : `Merge #${p.number} on GitHub (${method}${prDelete ? ', then delete its branch' : ''})`,
+        onclick: () => {
+          const cur = PV.ui.get(p.url) || {};
+          if (!(cur.armed && Date.now() - cur.armed < ARM_MS)) {
+            PV.ui.set(p.url, { ...cur, armed: Date.now() });
+            renderPulls();
+            setTimeout(() => renderPulls(), ARM_MS + 50);
+            return;
+          }
+          mergeListed(x, method);
+        },
+      }, icon('merge'), ui.busy ? 'Merging…' : armed ? `Confirm ${method}` : 'Merge'));
+    }
+    const ic = g === 'done' ? (p.state === 'merged' ? 'merged' : 'closed') : g;
+    return h('li', 'prv-row ' + ic,
+      h('span', 'prv-ic', icon(p.state === 'merged' ? 'merge' : 'pr')),
+      h('div', 'prv-main',
+        h('div', 'prv-title', h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', title: prTitle(p) }, p.title || `${p.repo}#${p.number}`)),
+        h('div', 'prv-facts', facts),
+        h('div', 'prv-sigs', prSignals(p)),
+        prWho(x)),
+      acts);
+  }
+
+  // renderPullsSoon draws the view again when what it shows changed (the
+  // agents change all the time: states, chats).
+  function renderPullsSoon() {
+    if (U.view !== 'prs') return;
+    if (pullsSig() !== PV.sig) renderPulls();
+    autoRefreshPulls();
+  }
+
+  function pullsSig() {
+    return JSON.stringify([admin, prDelete, PV.busy, PV.repo, PV.doneOpen,
+      pullList().map((x) => [x.p, x.host, x.a.id, label(x.a), stateKey(x.a), x.also.length])]);
+  }
+
+  function renderPulls() {
+    const main = $('main');
+    const page = main.querySelector('.page');
+    const top = page ? page.scrollTop : 0;
+    const focused = main.contains(document.activeElement) ? document.activeElement.dataset.focus : '';
+    PV.sig = pullsSig();
+    const lead = leadBtn();
+    const all = pullList();
+    const now = Date.now();
+    const repos = [...new Set(all.filter((x) => prOpen(x.p)).map((x) => x.p.repo))].sort();
+    if (PV.repo && !all.some((x) => x.p.repo === PV.repo)) PV.repo = '';
+    const shown = all.filter((x) => !PV.repo || x.p.repo === PV.repo);
+    const newest = (x, y) => (y.p.createdAtMs || 0) - (x.p.createdAtMs || 0);
+    const open = shown.filter((x) => prOpen(x.p)).sort(newest);
+    const done = shown.filter((x) => !prOpen(x.p) && now - (x.p.mergedAtMs || x.p.checkedAtMs || x.p.createdAtMs || 0) < PR_DONE_MS)
+      .sort((x, y) => (y.p.mergedAtMs || y.p.checkedAtMs || 0) - (x.p.mergedAtMs || x.p.checkedAtMs || 0));
+    const { ready } = prCounts(shown);
+    const oldest = open.reduce((m, x) => (x.p.checkedAtMs ? Math.min(m, x.p.checkedAtMs) : m), Infinity);
+
+    const sub = [open.length ? `${open.length} open` : 'None open'];
+    if (ready) sub.push(`${ready} ready to merge`);
+    const subEl = h('p', 'page-sub', sub.join(' · '),
+      PV.busy ? ' · looking them up…' : oldest !== Infinity ? [' · looked up ', relTime(oldest, '', true)] : null);
+
+    const acts = [];
+    if (repos.length > 1) {
+      acts.push(h('select', {
+        class: 'select prv-repo', 'aria-label': 'Repository', 'data-focus': 'repo',
+        onchange: (ev) => {
+          PV.repo = ev.target.value;
+          renderPulls();
+        },
+      }, h('option', { value: '', selected: !PV.repo }, 'All repositories'), repos.map((r) => h('option', { value: r, selected: r === PV.repo }, r))));
+    }
+    if (admin && open.length) {
+      acts.push(h('label', { class: 'prv-del', title: 'Delete the branch on GitHub once its pull request is merged' },
+        h('input', { type: 'checkbox', checked: prDelete, 'data-focus': 'del', onchange: (ev) => {
+          prDelete = ev.target.checked;
+          save('fleet.prDeleteBranch', prDelete);
+          renderPulls();
+        } }), 'Delete branch after merge'));
+      acts.push(h('button', { type: 'button', class: 'btn', 'data-focus': 'refresh', disabled: PV.busy, onclick: () => refreshPulls(null, false) },
+        PV.busy ? h('span', 'spin') : icon('refresh'), PV.busy ? 'Refreshing…' : 'Refresh'));
+    }
+
+    let body;
+    if (!all.length) {
+      body = h('div', 'no-chat prv-empty',
+        h('span', 'big-ic', icon('pr', 'i-lg')),
+        h('h2', null, S.snapshotDone ? 'No pull requests yet' : 'Loading…'),
+        S.snapshotDone ? h('p', null, 'When a session opens a pull request (', h('code', 'mono', 'gh pr create'), '), it shows here with its checks and review, ready to merge.') : null);
+    } else {
+      body = [];
+      for (const [g, title] of PR_GROUPS) {
+        const items = open.filter((x) => prGroup(x.p) === g);
+        if (!items.length) continue;
+        body.push(h('section', { class: 'prv-sec ' + g, 'aria-label': title },
+          h('h2', 'sec-title', title, h('span', 'muted', String(items.length))),
+          h('ul', 'list-card prv-list', items.map(prvRow))));
+      }
+      if (!open.length) body.push(h('p', 'prv-none', PV.repo ? `Nothing open in ${PV.repo}.` : 'Nothing open: every pull request is merged or closed.'));
+      if (done.length) {
+        body.push(h('section', { class: 'prv-sec done', 'aria-label': 'Merged and closed' },
+          h('h2', 'sec-title', h('button', {
+            type: 'button', class: 'prv-toggle', 'aria-expanded': String(PV.doneOpen), 'data-focus': 'done',
+            onclick: () => {
+              PV.doneOpen = !PV.doneOpen;
+              renderPulls();
+            },
+          }, icon('chevron-down'), 'Merged and closed'), h('span', 'muted', String(done.length))),
+          PV.doneOpen ? h('ul', 'list-card prv-list', done.slice(0, PR_DONE_MAX).map(prvRow)) : null));
+      }
+    }
+
+    fill(main, h('div', 'view',
+      lead ? h('div', 'topbar', lead, h('h1', null, 'Pull requests')) : null,
+      h('div', 'page', h('div', 'page-in',
+        h('div', 'page-h',
+          h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Pull requests'), subEl),
+          acts.length ? h('div', 'page-acts prv-head-acts', acts) : null),
+        body))));
+    const p2 = main.querySelector('.page');
+    if (p2) p2.scrollTop = top;
+    if (focused) main.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+  }
+
+  // autoRefreshPulls refreshes the machines whose open pull requests are
+  // over PR_STALE_MS old, each at most once in that time.
+  function autoRefreshPulls() {
+    if (!admin || PV.busy || document.hidden || U.view !== 'prs') return;
+    const now = Date.now();
+    const hosts = new Set();
+    for (const x of pullList()) {
+      if (!prOpen(x.p) || now - (x.p.checkedAtMs || 0) < PR_STALE_MS) continue;
+      for (const o of [x, ...x.also]) if (now - (PV.auto.get(o.host) || 0) >= PR_STALE_MS) hosts.add(o.host);
+    }
+    if (hosts.size) refreshPulls([...hosts], true);
+  }
+
+  // refreshPulls has machines hosts (all with open pull requests if null)
+  // look up their open pull requests now; quiet keeps failures to itself.
+  async function refreshPulls(hosts, quiet) {
+    if (!admin || PV.busy) return;
+    if (!hosts) {
+      const all = new Set();
+      for (const x of pullList()) if (prOpen(x.p)) for (const o of [x, ...x.also]) all.add(o.host);
+      hosts = [...all];
+    }
+    if (!hosts.length) return;
+    PV.busy = true;
+    const now = Date.now();
+    for (const host of hosts) PV.auto.set(host, now);
+    if (U.view === 'prs') renderPulls();
+    const failed = [];
+    await Promise.all(hosts.map(async (host) => {
+      try {
+        const r = await api('POST', host ? `/api/hosts/${encodeURIComponent(host)}/pulls/refresh` : '/api/pulls/refresh');
+        for (const a of (r && r.agents) || []) putAgent(host, a);
+      } catch (e) {
+        failed.push((host ? hostName(host) : 'this machine') + (e.status === 404 ? ' (update fleet there)' : ''));
+      }
+    }));
+    PV.busy = false;
+    if (failed.length && !quiet) toast(`Could not look them up on ${failed.join(', ')}`, 'error');
+    if (U.view === 'prs') renderPulls();
+  }
+
+  // mergeListed merges pull request x of the list, through the session
+  // that carries it.
+  async function mergeListed(x, method) {
+    const { p, a, host } = x;
+    PV.ui.set(p.url, { ...PV.ui.get(p.url), busy: true, armed: 0 });
+    renderPulls();
+    const base = host ? `/api/hosts/${encodeURIComponent(host)}/agents/` : '/api/agents/';
+    try {
+      const r = await api('POST', base + encodeURIComponent(a.id) + '/merge', { pullRequest: p.url, method, deleteBranch: prDelete });
+      const merged = r && r.pullRequest;
+      const cur = findAgent(host, a.id);
+      if (cur && merged) putAgent(host, { ...cur, pullRequests: (cur.pullRequests || []).map((q) => (q.url === merged.url ? merged : q)) });
+      toast(`Merged ${p.repo}#${p.number}`);
+    } catch (e) {
+      toast(`Could not merge #${p.number}: ${e.message}`, 'error');
+    }
+    PV.ui.set(p.url, { ...PV.ui.get(p.url), busy: false, armed: 0 });
+    if (U.view === 'prs') renderPulls();
   }
 
   // limitAction posts body to the open session's resume route: resume now,
@@ -8729,7 +9083,9 @@
     agents: () => {
       meet();
       renderSideList();
-      if (U.view === 'devices') renderDevices();
+      renderPRNav();
+      if (U.view === 'prs') renderPullsSoon();
+      else if (U.view === 'devices') renderDevices();
       else if (U.view === 'new' || (U.view === 'home' && !small())) renderLaunch();
     },
     peers: () => {
@@ -9923,6 +10279,7 @@
     if (document.hidden) return storeAll();
     reconnectNow();
     if (U.view === 'chat') clearNotices(chat.id);
+    if (U.view === 'prs') autoRefreshPulls();
   });
   addEventListener('pagehide', storeAll);
   addEventListener('online', reconnectNow);

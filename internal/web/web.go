@@ -161,6 +161,9 @@ type Source interface {
 	// MergePull merges a pull request an agent created and returns it
 	// after (fleetv1.MergePullRequestRequest).
 	MergePull(ctx context.Context, req *fleetv1.MergePullRequestRequest) (*fleetv1.PullRequest, error)
+	// RefreshPulls looks up the agents' open pull requests on GitHub now
+	// and returns the agents that have pull requests.
+	RefreshPulls(ctx context.Context) []*fleetv1.Agent
 	// Git reads, fetches, pulls or pushes an agent's checkout
 	// (fleetv1.GitRequest).
 	Git(ctx context.Context, req *fleetv1.GitRequest) (*fleetv1.GitResponse, error)

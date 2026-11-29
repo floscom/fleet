@@ -704,8 +704,14 @@ Once a session is open:
 - **Pull requests** — when an agent opens one (`gh pr create`), a chip
   (*#12 open*) appears on its row and header, a notification fires, and
   the git button lists state, checks, review, size and **Merge** (pick
-  squash/merge/rebase, optionally delete the branch). CLI: `fleet prs`,
-  `fleet merge`.
+  squash/merge/rebase, optionally delete the branch). *Pull requests* in
+  the sidebar (the count of open ones beside it) lists them all, from
+  every session on every machine: ready to merge, needs a look
+  (conflicts, failing checks, changes requested) and waiting (checks
+  running, drafts), each with its checks, review, size, branch, the
+  session that made it and links to it on GitHub, its changes and its
+  checks; merge from there. Opening it, or *Refresh*, looks the open ones
+  up on GitHub again. CLI: `fleet prs`, `fleet merge`.
 - **Git** — the header shows the checkout's branch, ahead/behind counts
   and uncommitted files; click it for *Fetch*, *Pull* (fast-forward,
   rebase or merge) and *Push* (force-with-lease if it diverged). Runs on

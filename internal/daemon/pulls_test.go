@@ -239,3 +239,63 @@ func TestPickPull(t *testing.T) {
 		t.Fatal("found #9")
 	}
 }
+
+func TestRefreshPulls(t *testing.T) {
+	interval, every, fresh := pullInterval, pullRefresh, refreshFresh
+	pullInterval, pullRefresh, refreshFresh = 50*time.Millisecond, time.Hour, time.Hour
+	t.Cleanup(func() { pullInterval, pullRefresh, refreshFresh = interval, every, fresh })
+	const url = "https://github.com/acme/api/pull/9"
+	gh := &fakeGitHub{pulls: map[string]*fleetv1.PullRequest{
+		url: {Title: "Old title", State: fleetv1.PullRequestState_PULL_REQUEST_STATE_OPEN, Checks: fleetv1.ChecksState_CHECKS_STATE_PENDING},
+	}}
+	old := gitHub
+	gitHub = gh
+	t.Cleanup(func() { gitHub = old })
+
+	e := newWebEnv(t)
+	c := e.dialUnix()
+	a := c.run(&fleetv1.RunAgentRequest{Adapter: "pulls", Root: "code", ExtraArgs: []string{"cat"}})
+	id := a.GetId()
+	file := filepath.Join(testAdapter{}.TranscriptDir(""), a.GetSessionId()+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("shell gh pr create --fill => "+url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.waitAgent(id, "the pull request looked up", func(a *fleetv1.Agent) bool {
+		return len(a.GetPullRequests()) == 1 && a.GetPullRequests()[0].GetCheckedAtMs() > 0
+	})
+	gh.mu.Lock()
+	gh.pulls[url].Title, gh.pulls[url].Checks = "New title", fleetv1.ChecksState_CHECKS_STATE_PASSING
+	gh.mu.Unlock()
+
+	type agents struct {
+		Agents []struct {
+			ID           string
+			PullRequests []struct{ Title, Checks string }
+		}
+	}
+	refresh := func() agents {
+		t.Helper()
+		var r agents
+		if code := e.webCall("POST", "/api/pulls/refresh", "", &r); code != 200 {
+			t.Fatalf("refresh: %d", code)
+		}
+		if len(r.Agents) != 1 || r.Agents[0].ID != id || len(r.Agents[0].PullRequests) != 1 {
+			t.Fatalf("refresh answered %+v", r)
+		}
+		return r
+	}
+	// Looked up a moment ago: a refresh leaves it be.
+	if p := refresh().Agents[0].PullRequests[0]; p.Title != "Old title" {
+		t.Fatalf("looked up again though fresh: %+v", p)
+	}
+	refreshFresh = 0
+	if p := refresh().Agents[0].PullRequests[0]; p.Title != "New title" || p.Checks != "passing" {
+		t.Fatalf("after a refresh: %+v", p)
+	}
+	if p := c.agent(id).GetPullRequests()[0]; p.GetTitle() != "New title" {
+		t.Fatalf("the agent keeps %v", p)
+	}
+}
