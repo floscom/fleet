@@ -953,7 +953,13 @@ effort the adapter does not offer);
   it is open and the agent runs, every 10 minutes after the agent ended,
   never once merged or closed. Each change comes as an `agent_upserted`
   event. `detail` says why a lookup failed (no `gh`, not logged in, no
-  access); the rest is the last status seen.
+  access); the rest is the last status seen: state, checks (with counts
+  and the failed ones' names), review decision and reviewers
+  (`PullReview`), size, commits, comments, labels, auto-merge and when it
+  last changed on GitHub. A `gh` too old for a field leaves it out (and
+  empty). The web dashboard looks up more on request (description,
+  checks, files, commits, conversation: `GET /api/agents/{id}/pull`), not
+  part of this protocol.
 - This request merges one: `pull_request` is its URL or number, or empty
   for the agent's only open one. `method` `UNSPECIFIED` takes the first of
   `PullRequest.merge_methods` (squash, merge, rebase, as the repository

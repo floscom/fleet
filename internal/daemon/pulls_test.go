@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/transcript"
+	"fleet/internal/web"
 )
 
 // pullAdapter is testAdapter with tool calls in its transcripts:
@@ -68,6 +70,14 @@ func (f *fakeGitHub) view(_ context.Context, r prRef) (*fleetv1.PullRequest, err
 		return nil, fmt.Errorf("no pull request %s", r.url)
 	}
 	return &fleetv1.PullRequest{Title: p.Title, State: p.State, Draft: p.Draft, MergeState: p.MergeState, Checks: p.Checks}, nil
+}
+
+func (f *fakeGitHub) detail(ctx context.Context, r prRef) (*fleetv1.PullRequest, *web.PullDetail, error) {
+	p, err := f.view(ctx, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p, &web.PullDetail{Body: "About: " + p.Title, Files: []web.PullFile{{Path: "main.go", Additions: 3}}}, nil
 }
 
 func (f *fakeGitHub) methods(context.Context, prRef) ([]fleetv1.MergeMethod, error) {
@@ -297,5 +307,211 @@ func TestRefreshPulls(t *testing.T) {
 	}
 	if p := c.agent(id).GetPullRequests()[0]; p.GetTitle() != "New title" {
 		t.Fatalf("the agent keeps %v", p)
+	}
+}
+
+// ghSample is what `gh pr view --json` prints for a pull request with a
+// bit of everything.
+const ghSample = `{"title":"Add a thing","state":"OPEN","isDraft":false,"headRefName":"feat","baseRefName":"main",
+"mergeStateStatus":"BLOCKED","reviewDecision":"CHANGES_REQUESTED","additions":10,"deletions":2,"changedFiles":2,
+"mergedAt":null,"updatedAt":"2026-11-30T10:00:00Z",
+"statusCheckRollup":[
+ {"__typename":"CheckRun","name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://ci/1","startedAt":"2026-11-30T09:00:00Z","completedAt":"2026-11-30T09:05:00Z"},
+ {"__typename":"CheckRun","name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://ci/2"},
+ {"__typename":"CheckRun","name":"lint","workflowName":"ci","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-30T09:00:00Z","completedAt":"0001-01-01T00:00:00Z"},
+ {"__typename":"CheckRun","name":"label","status":"COMPLETED","conclusion":"SKIPPED","startedAt":""},
+ {"__typename":"StatusContext","context":"deploy/preview","state":"SUCCESS","targetUrl":"https://preview"}],
+"labels":[{"name":"bug","color":"d73a4a"}],
+"comments":[
+ {"author":{"login":"alice"},"body":"Looks close","createdAt":"2026-11-30T09:10:00Z","url":"https://c/1","isMinimized":false},
+ {"author":{"login":"spam"},"body":"buy now","createdAt":"2026-11-30T09:11:00Z","isMinimized":true}],
+"reviews":[
+ {"author":{"login":"bob"},"body":"","state":"COMMENTED","submittedAt":"2026-11-30T09:20:00Z"},
+ {"author":{"login":"bob"},"body":"Please rename","state":"CHANGES_REQUESTED","submittedAt":"2026-11-30T09:30:00Z"},
+ {"author":{"login":"carol"},"body":"","state":"APPROVED","submittedAt":"2026-11-30T09:40:00Z"}],
+"latestReviews":[{"author":{"login":"bob"},"state":"CHANGES_REQUESTED"},{"author":{"login":"carol"},"state":"APPROVED"},{"author":{"login":"dave"},"state":"COMMENTED"}],
+"reviewRequests":[{"__typename":"User","login":"dave"},{"__typename":"Team","name":"core","slug":"acme/core"}],
+"autoMergeRequest":{"mergeMethod":"SQUASH","enabledBy":{"login":"flo"}},
+"commits":[
+ {"oid":"aaa111","messageHeadline":"first","authors":[{"login":"","name":"Flo"}],"committedDate":"2026-11-30T08:00:00Z"},
+ {"oid":"bbb222","messageHeadline":"second","authors":[{"login":"flo","name":"Flo"}],"committedDate":"2026-11-30T08:30:00Z"}],
+"body":"## What\n\nIt adds a thing.\n","author":{"login":"flo","name":"Flo"},
+"files":[{"path":"a.go","additions":8,"deletions":2},{"path":"b.go","additions":2,"deletions":0}]}`
+
+func TestGhPull(t *testing.T) {
+	var gp ghPull
+	if err := json.Unmarshal([]byte(ghSample), &gp); err != nil {
+		t.Fatal(err)
+	}
+	p := gp.proto()
+	ms := func(s string) int64 { v, _ := time.Parse(time.RFC3339, s); return v.UnixMilli() }
+	if p.GetChecks() != fleetv1.ChecksState_CHECKS_STATE_FAILING || p.GetChecksPassed() != 2 || p.GetChecksFailed() != 2 ||
+		p.GetChecksPending() != 1 || !slices.Equal(p.GetFailedChecks(), []string{"test"}) {
+		t.Fatalf("checks: %v", p)
+	}
+	var reviews []string
+	for _, r := range p.GetReviews() {
+		reviews = append(reviews, r.GetLogin()+" "+r.GetState())
+	}
+	// dave is asked again: his old comment gives way.
+	if want := []string{"bob changes_requested", "carol approved", "dave requested", "core requested"}; !slices.Equal(reviews, want) {
+		t.Fatalf("reviews: %q", reviews)
+	}
+	if p.GetComments() != 2 || p.GetCommits() != 2 || !slices.Equal(p.GetLabels(), []string{"bug"}) ||
+		p.GetAutoMerge() != fleetv1.MergeMethod_MERGE_METHOD_SQUASH || p.GetUpdatedAtMs() != ms("2026-11-30T10:00:00Z") ||
+		p.GetMergedAtMs() != 0 || p.GetMergeState() != "blocked" || p.GetReviewDecision() != "changes_requested" {
+		t.Fatalf("status: %v", p)
+	}
+
+	d := gp.detail()
+	if d.Author != "flo" || d.Body != "## What\n\nIt adds a thing." || len(d.Files) != 2 || d.Files[0] != (web.PullFile{Path: "a.go", Additions: 8, Deletions: 2}) {
+		t.Fatalf("detail: %+v", d)
+	}
+	var checks []string
+	for _, c := range d.Checks {
+		checks = append(checks, c.Name+" "+c.State+" "+c.URL)
+	}
+	if want := []string{"test failed https://ci/1", "test failed https://ci/2", "lint pending ", "deploy/preview passed https://preview", "label skipped "}; !slices.Equal(checks, want) {
+		t.Fatalf("checks: %q", checks)
+	}
+	if c := d.Checks[0]; c.Workflow != "ci" || c.StartedAtMs != ms("2026-11-30T09:00:00Z") || c.CompletedAtMs != ms("2026-11-30T09:05:00Z") || d.Checks[2].CompletedAtMs != 0 {
+		t.Fatalf("check times: %+v %+v", c, d.Checks[2])
+	}
+	if c := d.Commits; len(c) != 2 || c[0] != (web.PullCommit{Oid: "aaa111", Headline: "first", Author: "Flo", AtMs: ms("2026-11-30T08:00:00Z")}) || c[1].Author != "flo" {
+		t.Fatalf("commits: %+v", c)
+	}
+	var said []string
+	for _, c := range d.Comments {
+		said = append(said, fmt.Sprintf("%s %s %q %s", c.Author, c.Review, c.Body, c.URL))
+	}
+	if want := []string{`alice  "Looks close" https://c/1`, `bob changes_requested "Please rename" `, `carol approved "" `}; !slices.Equal(said, want) {
+		t.Fatalf("comments: %q", said)
+	}
+
+	if s := cutText("aé", 2); s != "a…" {
+		t.Fatalf("cut inside a rune: %q", s)
+	}
+	if s := cutText("abc", 3); s != "abc" {
+		t.Fatalf("cut what fits: %q", s)
+	}
+}
+
+// TestGhOlder runs a gh that does not know some JSON fields: lookups leave
+// them out from then on.
+func TestGhOlder(t *testing.T) {
+	ghUnknownMu.Lock()
+	saved := ghUnknown
+	ghUnknown = map[string]bool{}
+	ghUnknownMu.Unlock()
+	t.Cleanup(func() {
+		ghUnknownMu.Lock()
+		ghUnknown = saved
+		ghUnknownMu.Unlock()
+	})
+	dir := t.TempDir()
+	log, sample := filepath.Join(dir, "calls"), filepath.Join(dir, "pull.json")
+	if err := os.WriteFile(sample, []byte(ghSample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "$*" >> "` + log + `"
+case "$*" in
+  */pull/404*) echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1 ;;
+  *autoMergeRequest*) printf 'Unknown JSON field: "autoMergeRequest"\nAvailable fields:\n  additions\n' >&2; exit 1 ;;
+  *latestReviews*) printf 'Unknown JSON field: "latestReviews"\nAvailable fields:\n' >&2; exit 1 ;;
+esac
+cat "` + sample + `"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx := context.Background()
+	ref, _ := parsePRURL("https://github.com/acme/api/pull/7")
+
+	p, err := ghCLI{}.view(ctx, ref)
+	if err != nil || p.GetTitle() != "Add a thing" || p.GetChecksFailed() != 2 {
+		t.Fatalf("view: %v %v", p, err)
+	}
+	calls := func() []string {
+		b, _ := os.ReadFile(log)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	if c := calls(); len(c) != 3 || strings.Contains(c[2], "autoMergeRequest") || strings.Contains(c[2], "latestReviews") || !strings.Contains(c[2], "statusCheckRollup") {
+		t.Fatalf("calls: %q", c)
+	}
+	// Known now: one call, the detail fields asked too.
+	_, d, err := ghCLI{}.detail(ctx, ref)
+	if c := calls(); err != nil || len(c) != 4 || !strings.Contains(c[3], ",body,author,files") || strings.Contains(c[3], "autoMergeRequest") || d.Body == "" {
+		t.Fatalf("detail: %v %q", err, c)
+	}
+	// Other failures are just that.
+	ref404, _ := parsePRURL("https://github.com/acme/api/pull/404")
+	if _, err := (ghCLI{}).view(ctx, ref404); err == nil || !strings.Contains(err.Error(), "Could not resolve") || len(calls()) != 5 {
+		t.Fatalf("a missing pull request: %v %q", err, calls())
+	}
+}
+
+func TestPullDetail(t *testing.T) {
+	interval := pullInterval
+	pullInterval = 50 * time.Millisecond
+	t.Cleanup(func() { pullInterval = interval })
+	const url = "https://github.com/acme/api/pull/11"
+	gh := &fakeGitHub{pulls: map[string]*fleetv1.PullRequest{
+		url: {Title: "Old title", State: fleetv1.PullRequestState_PULL_REQUEST_STATE_OPEN},
+	}}
+	old := gitHub
+	gitHub = gh
+	t.Cleanup(func() { gitHub = old })
+
+	e := newWebEnv(t)
+	c := e.dialUnix()
+	a := c.run(&fleetv1.RunAgentRequest{Adapter: "pulls", Root: "code", ExtraArgs: []string{"cat"}})
+	id := a.GetId()
+	file := filepath.Join(testAdapter{}.TranscriptDir(""), a.GetSessionId()+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("shell gh pr create --fill => "+url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.waitAgent(id, "the pull request looked up", func(a *fleetv1.Agent) bool {
+		return len(a.GetPullRequests()) == 1 && a.GetPullRequests()[0].GetCheckedAtMs() > 0
+	})
+	gh.mu.Lock()
+	gh.pulls[url].Title = "New title"
+	gh.mu.Unlock()
+
+	var r struct {
+		PullRequest struct {
+			Title  string
+			Number int32
+		}
+		Detail struct {
+			Body  string
+			Files []struct{ Path string }
+		}
+	}
+	if code := e.webCall("GET", "/api/agents/"+id+"/pull?pr="+url, "", &r); code != 200 || r.PullRequest.Title != "New title" ||
+		r.PullRequest.Number != 11 || r.Detail.Body != "About: New title" || len(r.Detail.Files) != 1 || r.Detail.Files[0].Path != "main.go" {
+		t.Fatalf("detail: %d %+v", code, r)
+	}
+	// The status that came with it is the agent's now.
+	if p := c.agent(id).GetPullRequests()[0]; p.GetTitle() != "New title" {
+		t.Fatalf("the agent keeps %v", p)
+	}
+	var fail struct{ Error string }
+	if code := e.webCall("GET", "/api/agents/"+id+"/pull?pr=12", "", &fail); code != 404 || !strings.Contains(fail.Error, "no pull request") {
+		t.Fatalf("another number: %d %+v", code, fail)
+	}
+	// A failed lookup answers the error and leaves it on the status.
+	gh.mu.Lock()
+	gh.fail = errf(codeInvalid, "gh: not logged in") // as ghCLI.run fails
+	gh.mu.Unlock()
+	if code := e.webCall("GET", "/api/agents/"+id+"/pull?pr=11", "", &fail); code == 200 || !strings.Contains(fail.Error, "not logged in") {
+		t.Fatalf("failed lookup: %d %+v", code, fail)
+	}
+	if p := c.agent(id).GetPullRequests()[0]; p.GetDetail() != "gh: not logged in" || p.GetTitle() != "New title" {
+		t.Fatalf("after a failed lookup: %v", p)
 	}
 }

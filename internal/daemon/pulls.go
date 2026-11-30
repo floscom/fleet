@@ -9,6 +9,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,11 +22,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/transcript"
+	"fleet/internal/web"
 )
 
 // Variables for tests.
@@ -418,7 +421,53 @@ func (m *manager) lookUpPull(ctx context.Context, id, url string) *fleetv1.PullR
 	if err == nil {
 		st.MergeMethods = m.mergeMethods(ctx, ref)
 	}
+	return m.storePull(id, url, start, st, err)
+}
 
+// pullDetail looks up what pull request which (see pickPull) of agent
+// agent has beyond its status, for a client to show, and stores the
+// status that came with it.
+func (m *manager) pullDetail(ctx context.Context, agent, which string) (*fleetv1.PullRequest, *web.PullDetail, error) {
+	m.mu.Lock()
+	a, err := m.find(agent)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, nil, err
+	}
+	id, name := a.ID, a.Name
+	p, err := pickPull(a.PullRequests, which)
+	var url string
+	if err == nil {
+		url = p.Url
+	}
+	m.mu.Unlock()
+	if err != nil {
+		code, msg := errorCode(err)
+		return nil, nil, errf(code, "%s: %s", name, msg)
+	}
+	ref, ok := parsePRURL(url)
+	if !ok {
+		return nil, nil, errf(codeInternal, "bad pull request URL %q", url)
+	}
+	start := time.Now()
+	st, det, err := m.github().detail(ctx, ref)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.storePull(id, url, start, nil, err)
+		}
+		return nil, nil, err
+	}
+	st.MergeMethods = m.mergeMethods(ctx, ref)
+	cur := m.storePull(id, url, start, st, nil)
+	if cur == nil {
+		return nil, nil, errf(codeNotFound, "%s: no pull request %q", name, url)
+	}
+	return cur, det, nil
+}
+
+// storePull stores what a lookup of pull request url of agent id, started
+// at start, found: st, or err.
+func (m *manager) storePull(id, url string, start time.Time, st *fleetv1.PullRequest, err error) *fleetv1.PullRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a, ok := m.agents[id]
@@ -596,6 +645,9 @@ type github interface {
 	// view looks up a pull request: everything but its URL, repo, number
 	// and creation time, which the caller keeps.
 	view(ctx context.Context, r prRef) (*fleetv1.PullRequest, error)
+	// detail looks up a pull request as view does, and what it has beyond
+	// its status: description, checks, files, commits and conversation.
+	detail(ctx context.Context, r prRef) (*fleetv1.PullRequest, *web.PullDetail, error)
 	// methods returns the merge methods a repository allows, preferred first.
 	methods(ctx context.Context, r prRef) ([]fleetv1.MergeMethod, error)
 	ready(ctx context.Context, r prRef) error
@@ -663,37 +715,185 @@ type ghPull struct {
 	Additions         int32     `json:"additions"`
 	Deletions         int32     `json:"deletions"`
 	ChangedFiles      int32     `json:"changedFiles"`
-	MergedAt          time.Time `json:"mergedAt"`
+	MergedAt          ghTime    `json:"mergedAt"`
+	UpdatedAt         ghTime    `json:"updatedAt"`
 	StatusCheckRollup []ghCheck `json:"statusCheckRollup"`
+	Labels            []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	Comments         []ghComment `json:"comments"`
+	Reviews          []ghReview  `json:"reviews"`
+	LatestReviews    []ghReview  `json:"latestReviews"`
+	ReviewRequests   []ghUser    `json:"reviewRequests"`
+	AutoMergeRequest *struct {
+		MergeMethod string `json:"mergeMethod"`
+	} `json:"autoMergeRequest"`
+	Commits []ghCommit `json:"commits"`
+
+	// Asked by detail only.
+	Body   string `json:"body"`
+	Author ghUser `json:"author"`
+	Files  []struct {
+		Path      string `json:"path"`
+		Additions int32  `json:"additions"`
+		Deletions int32  `json:"deletions"`
+	} `json:"files"`
 }
 
-// ghCheck is a check run (Status, Conclusion) or a commit status (State).
+// ghCheck is a check run (Name, Status, Conclusion, DetailsURL) or a
+// commit status (Context, State, TargetURL).
 type ghCheck struct {
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	State      string `json:"state"`
+	Name         string `json:"name"`
+	Context      string `json:"context"`
+	WorkflowName string `json:"workflowName"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	State        string `json:"state"`
+	DetailsURL   string `json:"detailsUrl"`
+	TargetURL    string `json:"targetUrl"`
+	StartedAt    ghTime `json:"startedAt"`
+	CompletedAt  ghTime `json:"completedAt"`
 }
 
-const ghPullFields = "title,state,isDraft,headRefName,baseRefName,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,mergedAt,statusCheckRollup"
+// ghUser is a user, a bot or (asked to review) a team.
+type ghUser struct {
+	Login string `json:"login"`
+	Name  string `json:"name"`
+	Slug  string `json:"slug"`
+}
+
+func (u ghUser) String() string { return cmp.Or(u.Login, u.Name, u.Slug) }
+
+type ghComment struct {
+	Author      ghUser `json:"author"`
+	Body        string `json:"body"`
+	CreatedAt   ghTime `json:"createdAt"`
+	URL         string `json:"url"`
+	IsMinimized bool   `json:"isMinimized"`
+}
+
+type ghReview struct {
+	Author      ghUser `json:"author"`
+	Body        string `json:"body"`
+	State       string `json:"state"`
+	SubmittedAt ghTime `json:"submittedAt"`
+}
+
+type ghCommit struct {
+	Oid             string   `json:"oid"`
+	MessageHeadline string   `json:"messageHeadline"`
+	Authors         []ghUser `json:"authors"`
+	CommittedDate   ghTime   `json:"committedDate"`
+}
+
+// ghTime is a time gh prints, in Unix milliseconds: 0 for none (null, ""
+// or the zero time).
+type ghTime int64
+
+func (t *ghTime) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil || s == "" {
+		return nil
+	}
+	if v, err := time.Parse(time.RFC3339, s); err == nil && v.Year() > 1 {
+		*t = ghTime(v.UnixMilli())
+	}
+	return nil
+}
+
+// ghPullFields are what view asks gh for; detail asks for ghDetailFields
+// too.
+const (
+	ghPullFields   = "title,state,isDraft,headRefName,baseRefName,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,mergedAt,statusCheckRollup,updatedAt,labels,comments,reviews,latestReviews,reviewRequests,autoMergeRequest,commits"
+	ghDetailFields = "body,author,files"
+)
+
+// What detail returns at most.
+const (
+	maxPullBody     = 16 << 10 // bytes of the description
+	maxPullChecks   = 100
+	maxPullFiles    = 300
+	maxPullCommits  = 100 // the newest
+	maxPullComments = 40  // the newest
+	maxCommentBody  = 6 << 10
+	maxReviewers    = 10
+	maxFailedChecks = 5
+)
+
+// ghUnknown holds the JSON fields the host's gh does not know (an older
+// gh): lookups leave them out.
+var (
+	ghUnknownMu sync.Mutex
+	ghUnknown   = map[string]bool{}
+)
+
+// ghUnknownRe finds the field gh refuses in its message.
+var ghUnknownRe = regexp.MustCompile(`Unknown JSON field: "([A-Za-z]+)"`)
+
+// ghKnown leaves the fields gh does not know out of fields.
+func ghKnown(fields string) string {
+	ghUnknownMu.Lock()
+	defer ghUnknownMu.Unlock()
+	if len(ghUnknown) == 0 {
+		return fields
+	}
+	list := slices.DeleteFunc(strings.Split(fields, ","), func(f string) bool { return ghUnknown[f] })
+	return strings.Join(list, ",")
+}
+
+// ghForget notes that gh does not know field; false if noted before.
+func ghForget(field string) bool {
+	ghUnknownMu.Lock()
+	defer ghUnknownMu.Unlock()
+	if ghUnknown[field] {
+		return false
+	}
+	ghUnknown[field] = true
+	return true
+}
+
+// viewJSON runs `gh pr view --json fields`, leaving out the fields gh does
+// not know.
+func (g ghCLI) viewJSON(ctx context.Context, r prRef, fields string) (*ghPull, error) {
+	for {
+		out, err := g.run(ctx, "pr", "view", r.url, "--json", ghKnown(fields))
+		if err != nil {
+			if m := ghUnknownRe.FindStringSubmatch(err.Error()); m != nil && ghForget(m[1]) {
+				continue
+			}
+			return nil, err
+		}
+		var gp ghPull
+		if err := json.Unmarshal(out, &gp); err != nil {
+			return nil, fmt.Errorf("gh pr view: %w", err)
+		}
+		return &gp, nil
+	}
+}
 
 func (g ghCLI) view(ctx context.Context, r prRef) (*fleetv1.PullRequest, error) {
-	out, err := g.run(ctx, "pr", "view", r.url, "--json", ghPullFields)
+	gp, err := g.viewJSON(ctx, r, ghPullFields)
 	if err != nil {
 		return nil, err
-	}
-	var gp ghPull
-	if err := json.Unmarshal(out, &gp); err != nil {
-		return nil, fmt.Errorf("gh pr view: %w", err)
 	}
 	return gp.proto(), nil
 }
 
-func (gp ghPull) proto() *fleetv1.PullRequest {
+func (g ghCLI) detail(ctx context.Context, r prRef) (*fleetv1.PullRequest, *web.PullDetail, error) {
+	gp, err := g.viewJSON(ctx, r, ghPullFields+","+ghDetailFields)
+	if err != nil {
+		return nil, nil, err
+	}
+	return gp.proto(), gp.detail(), nil
+}
+
+func (gp *ghPull) proto() *fleetv1.PullRequest {
 	p := &fleetv1.PullRequest{
 		Title: gp.Title, Draft: gp.IsDraft, HeadBranch: gp.HeadRefName, BaseBranch: gp.BaseRefName,
 		MergeState: strings.ToLower(gp.MergeStateStatus), ReviewDecision: strings.ToLower(gp.ReviewDecision),
 		Additions: gp.Additions, Deletions: gp.Deletions, ChangedFiles: gp.ChangedFiles,
-		Checks: checksState(gp.StatusCheckRollup),
+		MergedAtMs: int64(gp.MergedAt), UpdatedAtMs: int64(gp.UpdatedAt),
+		Reviews: pullReviews(gp.LatestReviews, gp.ReviewRequests), Commits: int32(len(gp.Commits)),
 	}
 	switch gp.State {
 	case "OPEN":
@@ -703,39 +903,175 @@ func (gp ghPull) proto() *fleetv1.PullRequest {
 	case "CLOSED":
 		p.State = fleetv1.PullRequestState_PULL_REQUEST_STATE_CLOSED
 	}
-	if !gp.MergedAt.IsZero() {
-		p.MergedAtMs = gp.MergedAt.UnixMilli()
+	setChecks(p, gp.StatusCheckRollup)
+	for _, c := range gp.Comments {
+		if !c.IsMinimized {
+			p.Comments++
+		}
+	}
+	for _, r := range gp.Reviews {
+		if strings.TrimSpace(r.Body) != "" {
+			p.Comments++
+		}
+	}
+	for _, l := range gp.Labels {
+		if l.Name != "" {
+			p.Labels = append(p.Labels, l.Name)
+		}
+	}
+	if a := gp.AutoMergeRequest; a != nil {
+		p.AutoMerge = fleetv1.MergeMethod_MERGE_METHOD_MERGE
+		if m, ok := fleetv1.MergeMethod_value["MERGE_METHOD_"+strings.ToUpper(a.MergeMethod)]; ok && m != 0 {
+			p.AutoMerge = fleetv1.MergeMethod(m)
+		}
 	}
 	return p
 }
 
-// checksState sums up a pull request's checks: failing if any failed,
-// else pending if any is not done, else passing.
-func checksState(checks []ghCheck) fleetv1.ChecksState {
-	if len(checks) == 0 {
-		return fleetv1.ChecksState_CHECKS_STATE_UNSPECIFIED
+// pullReviews lists a pull request's reviewers: the latest review of each
+// (approved, changes requested or commented), then those asked to review,
+// who show as asked even if they reviewed before.
+func pullReviews(latest []ghReview, asked []ghUser) []*fleetv1.PullReview {
+	var out []*fleetv1.PullReview
+	isAsked := map[string]bool{}
+	for _, u := range asked {
+		isAsked[u.String()] = true
 	}
-	pending := false
+	for _, r := range latest {
+		who, state := r.Author.String(), strings.ToLower(r.State)
+		if who == "" || isAsked[who] {
+			continue
+		}
+		switch state {
+		case "approved", "changes_requested", "commented":
+			out = append(out, &fleetv1.PullReview{Login: who, State: state})
+		}
+	}
+	for _, u := range asked {
+		if who := u.String(); who != "" {
+			out = append(out, &fleetv1.PullReview{Login: who, State: "requested"})
+		}
+	}
+	if len(out) > maxReviewers {
+		out = out[:maxReviewers]
+	}
+	return out
+}
+
+// checkResult says how check c went: "failed", "pending" (not done yet),
+// "passed" or "skipped" (skipped, neutral or stale).
+func checkResult(c ghCheck) string {
+	res := c.State // commit status
+	if res == "" {
+		if c.Status != "COMPLETED" {
+			return "pending"
+		}
+		res = c.Conclusion
+	}
+	switch res {
+	case "FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
+		return "failed"
+	case "PENDING", "EXPECTED", "":
+		return "pending"
+	case "SKIPPED", "NEUTRAL", "STALE":
+		return "skipped"
+	}
+	return "passed"
+}
+
+// setChecks sums up a pull request's checks on p: failing if any failed,
+// else pending if any is not done, else passing; how many did what; the
+// names of the failed ones.
+func setChecks(p *fleetv1.PullRequest, checks []ghCheck) {
 	for _, c := range checks {
-		res := c.State // commit status
-		if res == "" {
-			if c.Status != "COMPLETED" {
-				pending = true
-				continue
+		switch checkResult(c) {
+		case "failed":
+			p.ChecksFailed++
+			name := cmp.Or(c.Name, c.Context)
+			if name != "" && len(p.FailedChecks) < maxFailedChecks && !slices.Contains(p.FailedChecks, name) {
+				p.FailedChecks = append(p.FailedChecks, name)
 			}
-			res = c.Conclusion
-		}
-		switch res {
-		case "FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
-			return fleetv1.ChecksState_CHECKS_STATE_FAILING
-		case "PENDING", "EXPECTED", "":
-			pending = true
+		case "pending":
+			p.ChecksPending++
+		default:
+			p.ChecksPassed++
 		}
 	}
-	if pending {
-		return fleetv1.ChecksState_CHECKS_STATE_PENDING
+	switch {
+	case len(checks) == 0:
+		p.Checks = fleetv1.ChecksState_CHECKS_STATE_UNSPECIFIED
+	case p.ChecksFailed > 0:
+		p.Checks = fleetv1.ChecksState_CHECKS_STATE_FAILING
+	case p.ChecksPending > 0:
+		p.Checks = fleetv1.ChecksState_CHECKS_STATE_PENDING
+	default:
+		p.Checks = fleetv1.ChecksState_CHECKS_STATE_PASSING
 	}
-	return fleetv1.ChecksState_CHECKS_STATE_PASSING
+}
+
+// checksState sums up checks as setChecks does.
+func checksState(checks []ghCheck) fleetv1.ChecksState {
+	var p fleetv1.PullRequest
+	setChecks(&p, checks)
+	return p.Checks
+}
+
+// detail is what the pull request has beyond its status, within the
+// bounds above.
+func (gp *ghPull) detail() *web.PullDetail {
+	d := &web.PullDetail{
+		Author: gp.Author.String(), Body: cutText(strings.TrimSpace(gp.Body), maxPullBody),
+		Checks: []web.PullCheck{}, Files: []web.PullFile{}, Commits: []web.PullCommit{}, Comments: []web.PullComment{},
+	}
+	for _, c := range gp.StatusCheckRollup {
+		d.Checks = append(d.Checks, web.PullCheck{
+			Name: cmp.Or(c.Name, c.Context), Workflow: c.WorkflowName, State: checkResult(c),
+			URL: cmp.Or(c.DetailsURL, c.TargetURL), StartedAtMs: int64(c.StartedAt), CompletedAtMs: int64(c.CompletedAt),
+		})
+	}
+	rank := map[string]int{"failed": 0, "pending": 1, "passed": 2, "skipped": 3}
+	slices.SortStableFunc(d.Checks, func(a, b web.PullCheck) int { return rank[a.State] - rank[b.State] })
+	d.Checks = d.Checks[:min(len(d.Checks), maxPullChecks)]
+	for _, f := range gp.Files[:min(len(gp.Files), maxPullFiles)] {
+		d.Files = append(d.Files, web.PullFile{Path: f.Path, Additions: f.Additions, Deletions: f.Deletions})
+	}
+	for _, c := range gp.Commits[max(0, len(gp.Commits)-maxPullCommits):] {
+		pc := web.PullCommit{Oid: c.Oid, Headline: c.MessageHeadline, AtMs: int64(c.CommittedDate)}
+		if len(c.Authors) > 0 {
+			pc.Author = c.Authors[0].String()
+		}
+		d.Commits = append(d.Commits, pc)
+	}
+	for _, c := range gp.Comments {
+		if !c.IsMinimized && strings.TrimSpace(c.Body) != "" {
+			d.Comments = append(d.Comments, web.PullComment{
+				Author: c.Author.String(), Body: cutText(strings.TrimSpace(c.Body), maxCommentBody), AtMs: int64(c.CreatedAt), URL: c.URL,
+			})
+		}
+	}
+	for _, r := range gp.Reviews {
+		state, body := strings.ToLower(r.State), strings.TrimSpace(r.Body)
+		if state == "pending" || state == "commented" && body == "" {
+			continue // a draft, or comments on lines only
+		}
+		d.Comments = append(d.Comments, web.PullComment{
+			Author: r.Author.String(), Body: cutText(body, maxCommentBody), AtMs: int64(r.SubmittedAt), Review: state,
+		})
+	}
+	slices.SortStableFunc(d.Comments, func(a, b web.PullComment) int { return cmp.Compare(a.AtMs, b.AtMs) })
+	d.Comments = d.Comments[max(0, len(d.Comments)-maxPullComments):]
+	return d
+}
+
+// cutText cuts s to at most n bytes, on a rune boundary, marking the cut.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 func (g ghCLI) methods(ctx context.Context, r prRef) ([]fleetv1.MergeMethod, error) {

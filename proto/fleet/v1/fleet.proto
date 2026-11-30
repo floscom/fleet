@@ -928,6 +928,35 @@ message PullRequest {
   // prefers them (MergePullRequestRequest.method UNSPECIFIED takes the
   // first); empty if not looked up.
   repeated MergeMethod merge_methods = 19;
+  // When it last changed on GitHub (a push, a comment, a review); 0 if
+  // not looked up.
+  int64 updated_at_ms = 20;
+  // How many of its checks passed (skipped and neutral ones too), failed
+  // and are not done yet; all 0 when it has none.
+  int32 checks_passed = 21;
+  int32 checks_failed = 22;
+  int32 checks_pending = 23;
+  // The names of its failed checks, each once, at most 5.
+  repeated string failed_checks = 24;
+  // Its reviewers: whose latest review approved it, asked for changes or
+  // commented, then who is asked to review it (state "requested").
+  repeated PullReview reviews = 25;
+  // The comments on its conversation, reviews with text counted in.
+  int32 comments = 26;
+  int32 commits = 27;
+  repeated string labels = 28;
+  // How GitHub merges it once it may (auto-merge); UNSPECIFIED when
+  // auto-merge is off.
+  MergeMethod auto_merge = 29;
+}
+
+// A reviewer of a pull request and where their review stands.
+message PullReview {
+  // GitHub login, or a team's name.
+  string login = 1;
+  // "approved", "changes_requested", "commented", or "requested" (asked
+  // to review, no review since).
+  string state = 2;
 }
 
 enum PullRequestState {

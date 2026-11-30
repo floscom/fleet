@@ -194,6 +194,11 @@ func (s *webSource) RefreshPulls(ctx context.Context) []*fleetv1.Agent {
 	return s.d.agents.refreshPulls(ctx)
 }
 
+func (s *webSource) PullDetail(ctx context.Context, agent, pr string) (*fleetv1.PullRequest, *web.PullDetail, error) {
+	p, d, err := s.d.agents.pullDetail(ctx, agent, pr)
+	return p, d, webError(err)
+}
+
 func (s *webSource) Git(ctx context.Context, req *fleetv1.GitRequest) (*fleetv1.GitResponse, error) {
 	r, err := s.d.agents.gitAction(ctx, req)
 	return r, webError(err)

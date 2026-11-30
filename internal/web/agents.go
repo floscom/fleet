@@ -19,6 +19,7 @@ package web
 //	POST /api/agents/{id}/note        set or clear the note on it
 //	POST /api/agents/{id}/queue       add a message to its queue, remove one, pause or resume it
 //	POST /api/agents/{id}/merge       merge a pull request it created
+//	GET  /api/agents/{id}/pull        one of its pull requests in detail (see pulls.go)
 //	POST /api/agents/{id}/git         read, fetch, pull or push its checkout
 //	POST /api/agents/{id}/stop        kill it; forget drops it from the list too
 

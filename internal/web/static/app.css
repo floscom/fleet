@@ -2294,11 +2294,63 @@ html, body { overscroll-behavior: none; }
 .prv-who .t-failed { color: var(--red); }
 .prv-acts { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .prv-acts .btn .i { width: 14px; height: 14px; }
+.prv-label {
+  display: inline-block; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px;
+  font-size: 11.5px; line-height: 18px; font-weight: 550; color: var(--fg-2); vertical-align: 1px;
+  overflow-wrap: normal; white-space: nowrap;
+}
+.prv-more .i { transition: rotate 0.16s; }
+.prv-more[aria-expanded="true"] .i { rotate: 180deg; }
+
+/* A pull request in detail, under its row, the width of the row. */
+.prv-row.open { flex-wrap: wrap; }
+.prv-det { flex: 1 1 100%; min-width: 0; margin-left: 40px; display: flex; flex-direction: column; gap: 8px; }
+.prv-det-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.prv-det-h .spin { color: var(--fg-3); }
+.prv-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.prv-tabs::-webkit-scrollbar { display: none; }
+.prv-tabs button { flex: none; height: 28px; padding: 0 10px; font-size: 12.5px; }
+.prv-n { font-size: 11.5px; font-weight: 600; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.prv-pane {
+  max-height: 440px; overflow: auto; overscroll-behavior: contain;
+  padding: 10px 14px 12px; border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg);
+}
+.prv-pane:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.prv-pane .md { font-size: 13.5px; line-height: 1.6; }
+.prv-pane .md :is(h1, h2, h3, h4, h5, h6) { font-size: 14px; font-weight: 650; margin-top: 14px; }
+.prv-pane .md > :first-child { margin-top: 0; }
+.prv-note { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-3); }
+.prv-note .i { width: 14px; height: 14px; flex: none; }
+.prv-note.err { color: var(--red); }
+.prv-det-h .prv-note { font-size: 12.5px; white-space: nowrap; }
+.prv-by { font-size: 12.5px; color: var(--fg-3); margin-bottom: 8px; }
+.prv-by b { color: var(--fg-2); font-weight: 600; }
+.prv-items { list-style: none; margin: -4px -8px; padding: 0; }
+.prv-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 8px; border-radius: var(--r-sm); color: inherit; font-size: 13px; }
+@media (hover: hover) { a.prv-item:hover { background: var(--bg-hover); } }
+.prv-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.prv-item-t { font-weight: 550; overflow-wrap: anywhere; }
+.prv-item-s { font-size: 12px; color: var(--fg-3); }
+.prv-item-r { flex: none; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.prv-item-r.mono { font-family: var(--mono); }
+.prv-st { flex: none; display: grid; place-items: center; }
+.prv-st .i { width: 15px; height: 15px; stroke-width: 2; }
+.prv-path { display: block; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.prv-dir { color: var(--fg-3); }
+.prv-more-n { padding: 6px 8px; }
+.prv-talk { list-style: none; margin: 0; padding: 0; }
+.prv-talk li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.prv-talk-h { font-size: 12.5px; color: var(--fg-3); margin-bottom: 4px; }
+.prv-talk-h b { color: var(--fg); font-weight: 600; }
+.prv-talk-h .sig-ok, .prv-talk-h .sig-bad { font-weight: 600; }
+@media (hover: hover) { .prv-talk-h a:hover { text-decoration: underline; text-underline-offset: 2px; } }
 
 @media (max-width: 799px) {
   .prv-row { flex-wrap: wrap; }
   .prv-main { flex-basis: calc(100% - 40px); }
   .prv-acts { width: 100%; justify-content: flex-start; padding-left: 40px; }
+  .prv-det { margin-left: 0; }
+  .prv-pane { max-height: 60vh; }
 }
 @media (max-width: 639px) {
   .prv-row { padding: 12px 12px 13px; gap: 10px; }
@@ -2306,6 +2358,9 @@ html, body { overscroll-behavior: none; }
   .prv-acts { padding-left: 0; }
   .prv-acts .btn { flex: 1; }
   .prv-acts .select { flex: 0 1 auto; height: 40px; }
+  /* Details is its chevron: the actions stay on one line. */
+  .prv-acts .btn.prv-more { flex: none; width: 40px; padding: 0; justify-content: center; }
+  .prv-more-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .prv-head-acts .prv-del { flex-basis: 100%; order: -1; min-height: 32px; }
   .select.prv-repo { flex: 1; max-width: none; height: 40px; }
 }

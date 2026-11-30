@@ -382,8 +382,15 @@
     if (p.title) parts.push(p.title);
     if (p.headBranch) parts.push(`${p.headBranch} → ${p.baseBranch}`);
     if (p.changedFiles || p.additions || p.deletions) parts.push(`+${p.additions} −${p.deletions} · ${plural(p.changedFiles, 'file')}`);
-    if (p.checks && p.checks !== 'unspecified') parts.push('checks ' + p.checks);
+    if (p.checks && p.checks !== 'unspecified') {
+      const n = [p.checksFailed ? `${p.checksFailed} failed` : '', p.checksPending ? `${p.checksPending} running` : '', p.checksPassed ? `${p.checksPassed} passed` : ''].filter(Boolean);
+      parts.push('checks ' + p.checks + (n.length ? ` (${n.join(', ')})` : '') + ((p.failedChecks || []).length ? ': ' + p.failedChecks.join(', ') : ''));
+    }
     if (p.reviewDecision) parts.push(p.reviewDecision.replace('_', ' '));
+    for (const r of p.reviews || []) parts.push(`${r.login}: ${r.state.replace('_', ' ')}`);
+    if (p.commits || p.comments) parts.push([p.commits ? plural(p.commits, 'commit') : '', p.comments ? plural(p.comments, 'comment') : ''].filter(Boolean).join(' · '));
+    if ((p.labels || []).length) parts.push('labels: ' + p.labels.join(', '));
+    if (p.autoMerge) parts.push(`auto-merge (${p.autoMerge})`);
     if (p.detail) parts.push(p.detail);
     return parts.join('\n');
   }
@@ -1859,6 +1866,8 @@
     busy: false, // a Refresh is going on
     auto: new Map(), // machine ('' this one) -> when its open ones were last refreshed from here
     ui: new Map(), // pull request URL -> {method, armed (ms), busy}
+    open: new Set(), // the URLs of the pull requests whose details show
+    det: new Map(), // pull request URL -> {tab, loading, error, data (PullDetail), key (pullKey it was looked up at)}
     repo: '', // the repository shown, '' all
     doneOpen: false, // the merged and closed ones show
     sig: '', // what was drawn last: renderPullsSoon draws only changes
@@ -1928,6 +1937,9 @@
     }
   }
 
+  // prNames lists up to three names, then how many more.
+  const prNames = (list) => (list.length > 3 ? `${list.slice(0, 3).join(', ')} +${list.length - 3}` : list.join(', '));
+
   // prSignals are a pull request's checks, conflicts and review, each a
   // word in its color.
   function prSignals(p) {
@@ -1943,18 +1955,28 @@
       return out;
     }
     const checks = p.url + '/checks';
-    if (p.checks === 'passing') sig('sig-ok', 'check', 'Checks pass', 'Open the checks on GitHub', checks);
-    else if (p.checks === 'failing') sig('sig-bad', 'x', 'Checks fail', 'Open the checks on GitHub', checks);
-    else if (p.checks === 'pending') sig('sig-warn', 'clock', 'Checks running', 'Open the checks on GitHub', checks);
+    const total = (p.checksPassed || 0) + (p.checksFailed || 0) + (p.checksPending || 0);
+    const tally = total ? [p.checksFailed ? `${p.checksFailed} failed` : '', p.checksPending ? `${p.checksPending} running` : '', p.checksPassed ? `${p.checksPassed} passed` : ''].filter(Boolean).join(', ') + '\n' : '';
+    const failed = p.failedChecks || [];
+    if (p.checks === 'passing') sig('sig-ok', 'check', total === 1 ? '1 check passes' : total ? `${total} checks pass` : 'Checks pass', tally + 'Open the checks on GitHub', checks);
+    else if (p.checks === 'failing') sig('sig-bad', 'x', failed.length ? `Failed: ${prNames(failed)}` : 'Checks fail', tally + 'Open the checks on GitHub', checks);
+    else if (p.checks === 'pending') sig('sig-warn', 'clock', total ? `${p.checksPending} of ${plural(total, 'check')} running` : 'Checks running', tally + 'Open the checks on GitHub', checks);
     else sig('sig-off', 'check', 'No checks', null);
     if (p.mergeState === 'dirty') sig('sig-bad', 'alert', `Conflicts with ${p.baseBranch || 'the base'}`, 'Resolve them before it can merge');
     else if (p.mergeState === 'behind') sig('sig-warn', 'arrow-down', `Behind ${p.baseBranch || 'the base'}`, 'The branch rules want it up to date first');
     // Blocked while required checks run or a review is missing says no more.
     else if (p.mergeState === 'blocked' && p.reviewDecision !== 'review_required' && p.checks !== 'pending') sig('sig-warn', 'lock', 'Blocked', 'The branch rules hold it back');
     else if (['clean', 'has_hooks', 'unstable'].includes(p.mergeState)) sig('sig-ok', 'check', 'No conflicts', null);
-    if (p.reviewDecision === 'approved') sig('sig-ok', 'check', 'Approved', null);
+    // Reviews by name: who asked for changes, who approved, who is asked.
+    const by = (state) => (p.reviews || []).filter((r) => r.state === state).map((r) => r.login);
+    const [changes, approved, asked] = [by('changes_requested'), by('approved'), by('requested')];
+    if (changes.length) sig('sig-bad', 'message', `Changes requested by ${prNames(changes)}`, changes.join('\n'));
     else if (p.reviewDecision === 'changes_requested') sig('sig-bad', 'message', 'Changes requested', null);
-    else if (p.reviewDecision === 'review_required') sig('sig-warn', 'eye', 'Review required', null);
+    if (approved.length) sig('sig-ok', 'check', `Approved by ${prNames(approved)}`, approved.join('\n'));
+    else if (p.reviewDecision === 'approved') sig('sig-ok', 'check', 'Approved', null);
+    if (asked.length) sig(p.reviewDecision === 'review_required' ? 'sig-warn' : 'sig-off', 'eye', `Review requested from ${prNames(asked)}`, asked.join('\n'));
+    else if (p.reviewDecision === 'review_required' && !approved.length) sig('sig-warn', 'eye', 'Review required', null);
+    if (p.autoMerge) sig('sig-ok', 'merge', `Auto-merge (${p.autoMerge})`, `GitHub merges it (${p.autoMerge}) once its checks and reviews allow`);
     if (p.draft) sig('sig-off', 'pencil', 'Draft', 'Merging marks it ready for review first');
     if (p.detail) sig('sig-bad', 'alert', 'Last lookup failed', p.detail);
     return out;
@@ -1978,17 +2000,39 @@
     const { p } = x;
     const g = prGroup(p);
     const ui = PV.ui.get(p.url) || {};
+    const gh = (href, title, ...kids) => h('a', { class: 'prv-diff', href, target: '_blank', rel: 'noopener noreferrer', title }, kids);
     const facts = [h('span', 'mono', `${p.repo}#${p.number}`)];
     if (p.headBranch) facts.push(h('span', { class: 'mono trunc', title: `${p.headBranch} → ${p.baseBranch}` }, `${p.headBranch} → ${p.baseBranch}`));
     if (p.changedFiles || p.additions || p.deletions) {
-      facts.push(h('a', { class: 'prv-diff', href: p.url + '/files', target: '_blank', rel: 'noopener noreferrer', title: 'Open the changes on GitHub' },
-        h('span', 'add', '+' + p.additions), ' ', h('span', 'del', '−' + p.deletions), ` · ${plural(p.changedFiles, 'file')}`));
+      facts.push(gh(p.url + '/files', 'Open the changes on GitHub', h('span', 'add', '+' + p.additions), ' ', h('span', 'del', '−' + p.deletions), ` · ${plural(p.changedFiles, 'file')}`));
     }
+    if (p.commits) facts.push(gh(p.url + '/commits', 'Open the commits on GitHub', plural(p.commits, 'commit')));
+    if (p.comments) facts.push(gh(p.url, 'Open the conversation on GitHub', plural(p.comments, 'comment')));
     if (p.state === 'merged' && p.mergedAtMs) facts.push(h('span', null, 'merged ', relTime(p.mergedAtMs, '', true)));
     else if (p.createdAtMs) facts.push(h('span', null, 'opened ', relTime(p.createdAtMs, '', true)));
+    // Changed since it was opened: a push, a comment, a review.
+    if (p.state === 'open' && p.updatedAtMs && p.updatedAtMs - (p.createdAtMs || 0) > 60000) facts.push(h('span', null, 'updated ', relTime(p.updatedAtMs, '', true)));
 
-    const acts = h('div', 'prv-acts',
-      h('a', { class: 'btn sm', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${p.repo}#${p.number} on GitHub` }, icon('external'), 'GitHub'));
+    const open = PV.open.has(p.url);
+    const detID = 'prd-' + p.url.replace(/[^a-z0-9]+/gi, '-');
+    const acts = h('div', 'prv-acts');
+    if (admin) {
+      acts.append(h('button', {
+        type: 'button', class: 'btn sm prv-more', 'aria-expanded': String(open), 'aria-controls': open ? detID : null, 'data-focus': 'det-' + p.url,
+        title: open ? 'Hide the details' : 'Show its description, checks, files, commits and conversation',
+        onclick: () => {
+          if (PV.open.has(p.url)) PV.open.delete(p.url);
+          else {
+            PV.open.add(p.url);
+            // A lookup that failed is tried again.
+            const st = PV.det.get(p.url);
+            if (st && st.error && !st.loading) PV.det.set(p.url, { ...st, error: '', key: '' });
+          }
+          renderPulls();
+        },
+      }, icon('chevron-down'), h('span', 'prv-more-t', 'Details')));
+    }
+    acts.append(h('a', { class: 'btn sm', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${p.repo}#${p.number} on GitHub` }, icon('external'), 'GitHub'));
     if (admin && p.state === 'open') {
       const methods = p.mergeMethods && p.mergeMethods.length ? p.mergeMethods : ['squash', 'merge', 'rebase'];
       const method = methods.includes(ui.method) ? ui.method : methods[0];
@@ -2021,14 +2065,143 @@
       }, icon('merge'), ui.busy ? 'Merging…' : armed ? `Confirm ${method}` : 'Merge'));
     }
     const ic = g === 'done' ? (p.state === 'merged' ? 'merged' : 'closed') : g;
-    return h('li', 'prv-row ' + ic,
+    return h('li', 'prv-row ' + ic + (open ? ' open' : ''),
       h('span', 'prv-ic', icon(p.state === 'merged' ? 'merge' : 'pr')),
       h('div', 'prv-main',
-        h('div', 'prv-title', h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', title: prTitle(p) }, p.title || `${p.repo}#${p.number}`)),
+        h('div', 'prv-title', h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', title: prTitle(p) }, p.title || `${p.repo}#${p.number}`),
+          (p.labels || []).map((l) => [' ', h('span', 'prv-label', l)])),
         h('div', 'prv-facts', facts),
         h('div', 'prv-sigs', prSignals(p)),
         prWho(x)),
-      acts);
+      acts,
+      open && admin ? prvDetail(x, detID) : null);
+  }
+
+  // ------------------------------------------- a pull request in detail
+  //
+  // Details opens a pull request in its row: its description, checks,
+  // files, commits and conversation, looked up on GitHub by the machine of
+  // the session that carries it (GET .../agents/{id}/pull). They are looked
+  // up again when its status shows it changed.
+
+  const PRD_TABS = [['about', 'Description'], ['checks', 'Checks'], ['files', 'Files'], ['commits', 'Commits'], ['talk', 'Conversation']];
+
+  // pullKey is what of a pull request's status tells its details changed.
+  const pullKey = (p) => [p.state, p.updatedAtMs, p.checksPassed, p.checksFailed, p.checksPending, p.comments, p.commits].join('/');
+
+  // noComments drops the HTML comments of GitHub's templates.
+  const noComments = (s) => (s || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').trim();
+
+  function prvDetail(x, id) {
+    const { p } = x;
+    const st = PV.det.get(p.url) || {};
+    if (!st.loading && st.key !== pullKey(p)) queueMicrotask(() => loadPullDetail(x));
+    const d = st.data;
+    if (!d) {
+      return h('div', { class: 'prv-det', id },
+        st.error && st.key === pullKey(p) ? h('p', 'prv-note err', icon('alert'), st.error) : h('p', 'prv-note', h('span', 'spin'), 'Looking it up on GitHub…'));
+    }
+    const counts = { checks: d.checks.length, files: Math.max(p.changedFiles || 0, d.files.length), commits: d.commits.length, talk: d.comments.length };
+    const tab = st.tab || (p.checks === 'failing' ? 'checks' : p.reviewDecision === 'changes_requested' ? 'talk' : 'about');
+    const tabs = h('div', { class: 'seg prv-tabs', role: 'group', 'aria-label': `Details of #${p.number}` }, PRD_TABS.map(([k, text]) => h('button', {
+      type: 'button', 'aria-pressed': String(k === tab), 'data-focus': `tab-${k}-${p.url}`,
+      onclick: () => {
+        PV.det.set(p.url, { ...PV.det.get(p.url), tab: k });
+        renderPulls();
+      },
+    }, text, k === 'about' ? null : h('span', 'prv-n', String(counts[k])))));
+    const pane = { about: prdAbout, checks: prdChecks, files: prdFiles, commits: prdCommits, talk: prdTalk }[tab](p, d);
+    return h('div', { class: 'prv-det', id },
+      h('div', 'prv-det-h', tabs,
+        st.loading ? h('span', { class: 'spin', role: 'status', 'aria-label': 'Looking it up again' }) : null,
+        st.error ? h('span', { class: 'prv-note err', title: st.error }, icon('alert'), 'Could not look it up again') : null),
+      h('div', { class: 'prv-pane', tabindex: '0', 'aria-label': PRD_TABS.find(([k]) => k === tab)[1], 'data-pane': `${tab} ${p.url}` }, pane));
+  }
+
+  function prdAbout(p, d) {
+    const body = noComments(d.body);
+    return [
+      d.author ? h('p', 'prv-by', 'Opened by ', h('b', null, d.author), p.createdAtMs ? [' ', relTime(p.createdAtMs, '', true)] : null) : null,
+      body ? md(body) : h('p', 'prv-note', 'No description.'),
+    ];
+  }
+
+  const CHECK_LOOK = { failed: ['x', 'sig-bad'], pending: ['clock', 'sig-warn'], passed: ['check', 'sig-ok'], skipped: ['check', 'sig-off'] };
+
+  function prdChecks(p, d) {
+    if (!d.checks.length) return h('p', 'prv-note', 'No checks ran on it.');
+    return h('ul', 'prv-items', d.checks.map((c) => {
+      const [ic, cls] = CHECK_LOOK[c.state] || CHECK_LOOK.skipped;
+      let time = '';
+      if (c.state === 'pending') time = c.startedAtMs ? elapsed(c.startedAtMs, 0) : 'queued';
+      else if (c.state === 'skipped') time = 'skipped';
+      else if (c.startedAtMs && c.completedAtMs >= c.startedAtMs) time = dur(c.completedAtMs - c.startedAtMs);
+      const kids = [
+        h('span', 'prv-st ' + cls, icon(ic)),
+        h('span', 'prv-item-main', h('span', 'prv-item-t', c.name || 'check'), c.workflow ? h('span', 'prv-item-s', c.workflow) : null),
+        h('span', 'prv-item-r', time),
+      ];
+      const title = `${c.name}: ${c.state}`;
+      return h('li', null, c.url ? h('a', { class: 'prv-item', href: c.url, target: '_blank', rel: 'noopener noreferrer', title: title + ' · open on GitHub' }, kids) : h('div', { class: 'prv-item', title }, kids));
+    }));
+  }
+
+  function prdFiles(p, d) {
+    if (!d.files.length) return h('p', 'prv-note', 'No files changed.');
+    const rows = d.files.map((f) => {
+      const i = f.path.lastIndexOf('/');
+      return h('li', null, h('a', { class: 'prv-item', href: p.url + '/files', target: '_blank', rel: 'noopener noreferrer', title: f.path },
+        h('span', 'prv-item-main prv-path', i >= 0 ? h('span', 'prv-dir', f.path.slice(0, i + 1)) : null, f.path.slice(i + 1)),
+        h('span', 'prv-item-r', h('span', 'add', '+' + f.additions), ' ', h('span', 'del', '−' + f.deletions))));
+    });
+    if (p.changedFiles > d.files.length) rows.push(h('li', 'prv-note prv-more-n', `${plural(p.changedFiles - d.files.length, 'more file')} on GitHub`));
+    return h('ul', 'prv-items', rows);
+  }
+
+  function prdCommits(p, d) {
+    if (!d.commits.length) return h('p', 'prv-note', 'No commits.');
+    const rows = d.commits.slice().reverse().map((c) => h('li', null, h('a', { class: 'prv-item', href: `${p.url}/commits/${c.oid}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the commit on GitHub' },
+      h('span', 'prv-st sig-off', icon('commit')),
+      h('span', 'prv-item-main', h('span', 'prv-item-t', c.headline || c.oid), h('span', 'prv-item-s', c.author ? c.author + ' · ' : '', c.atMs ? relTime(c.atMs, '', true) : null)),
+      h('span', 'prv-item-r mono', (c.oid || '').slice(0, 7)))));
+    if (p.commits > d.commits.length) rows.push(h('li', 'prv-note prv-more-n', `${plural(p.commits - d.commits.length, 'older commit')} on GitHub`));
+    return h('ul', 'prv-items', rows);
+  }
+
+  const REVIEW_LOOK = { approved: ['sig-ok', 'approved'], changes_requested: ['sig-bad', 'asked for changes'], commented: ['', 'reviewed'], dismissed: ['', 'review dismissed'] };
+
+  function prdTalk(p, d) {
+    if (!d.comments.length) return h('p', 'prv-note', 'No comments or reviews yet.');
+    return h('ul', 'prv-talk', d.comments.slice().reverse().map((c) => {
+      const [cls, did] = REVIEW_LOOK[c.review] || ['', 'commented'];
+      const when = c.atMs ? relTime(c.atMs, '', true) : null;
+      const body = noComments(c.body);
+      return h('li', null,
+        h('p', 'prv-talk-h', h('b', null, c.author || 'someone'), ' ', h('span', cls, did), when ? [' · ', c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', title: 'Open it on GitHub' }, when) : when] : null),
+        body ? md(body) : null);
+    }));
+  }
+
+  // loadPullDetail looks up pull request x in detail, through the session
+  // that carries it, and keeps the status that came with it.
+  async function loadPullDetail(x) {
+    const { p, a, host } = x;
+    const st = PV.det.get(p.url) || {};
+    if (st.loading) return;
+    PV.det.set(p.url, { ...st, loading: true });
+    const base = host ? `/api/hosts/${encodeURIComponent(host)}/agents/` : '/api/agents/';
+    try {
+      const r = await api('GET', `${base}${encodeURIComponent(a.id)}/pull?pr=${encodeURIComponent(p.url)}`);
+      const fresh = (r && r.pullRequest) || p;
+      PV.det.set(p.url, { ...PV.det.get(p.url), loading: false, error: '', data: r.detail, key: pullKey(fresh) });
+      const cur = findAgent(host, a.id);
+      if (cur && r && r.pullRequest) putAgent(host, { ...cur, pullRequests: (cur.pullRequests || []).map((q) => (q.url === fresh.url ? fresh : q)) });
+    } catch (e) {
+      // An older fleet there answers 404 for the route.
+      const old = e.status === 404 && host && !/pull request/i.test(e.message || '');
+      PV.det.set(p.url, { ...PV.det.get(p.url), loading: false, error: old ? `Update fleet on ${hostName(host)} to see the details` : e.message || 'Could not look it up', key: pullKey(p) });
+    }
+    if (U.view === 'prs') renderPulls();
   }
 
   // renderPullsSoon draws the view again when what it shows changed (the
@@ -2049,6 +2222,8 @@
     const page = main.querySelector('.page');
     const top = page ? page.scrollTop : 0;
     const focused = main.contains(document.activeElement) ? document.activeElement.dataset.focus : '';
+    // How far each open details pane was scrolled, kept across the redraw.
+    const panes = new Map([...main.querySelectorAll('.prv-pane')].map((el) => [el.dataset.pane, el.scrollTop]));
     PV.sig = pullsSig();
     const lead = leadBtn();
     const all = pullList();
@@ -2127,6 +2302,13 @@
         body))));
     const p2 = main.querySelector('.page');
     if (p2) p2.scrollTop = top;
+    for (const el of main.querySelectorAll('.prv-pane')) if (panes.get(el.dataset.pane)) el.scrollTop = panes.get(el.dataset.pane);
+    // A details tab past the strip's edge (phones) scrolls into it.
+    for (const t of main.querySelectorAll('.prv-tabs')) {
+      const b = t.querySelector('[aria-pressed="true"]');
+      const over = b ? b.getBoundingClientRect().right - t.getBoundingClientRect().right : 0;
+      if (over > 0) t.scrollLeft += over + 4;
+    }
     if (focused) main.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
   }
 

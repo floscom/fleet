@@ -757,10 +757,15 @@ Once a session is open:
   the sidebar (the count of open ones beside it) lists them all, from
   every session on every machine: ready to merge, needs a look
   (conflicts, failing checks, changes requested) and waiting (checks
-  running, drafts), each with its checks, review, size, branch, the
-  session that made it and links to it on GitHub, its changes and its
-  checks; merge from there. Opening it, or *Refresh*, looks the open ones
-  up on GitHub again. CLI: `fleet prs`, `fleet merge`.
+  running, drafts), each with its checks (how many pass, which failed),
+  reviewers by name, labels, auto-merge, size, commits, comments, when it
+  last changed, branch, the session that made it and links to it on
+  GitHub, its changes and its checks; merge from there. *Details* opens
+  one in place: its description, every check with its time and link, the
+  files it changes, its commits and its conversation (comments and
+  reviews), looked up on GitHub then and again whenever it changes.
+  Opening the view, or *Refresh*, looks the open ones up on GitHub again.
+  CLI: `fleet prs`, `fleet merge`.
 - **Git** — the header shows the checkout's branch, ahead/behind counts
   and uncommitted files; click it for *Fetch*, *Pull* (fast-forward,
   rebase or merge) and *Push* (force-with-lease if it diverged). Runs on

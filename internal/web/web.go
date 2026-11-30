@@ -164,6 +164,10 @@ type Source interface {
 	// RefreshPulls looks up the agents' open pull requests on GitHub now
 	// and returns the agents that have pull requests.
 	RefreshPulls(ctx context.Context) []*fleetv1.Agent
+	// PullDetail looks up what pull request pr (its URL or number) of an
+	// agent has beyond its status, and returns its status too, as it was
+	// looked up with it.
+	PullDetail(ctx context.Context, agent, pr string) (*fleetv1.PullRequest, *PullDetail, error)
 	// Git reads, fetches, pulls or pushes an agent's checkout
 	// (fleetv1.GitRequest).
 	Git(ctx context.Context, req *fleetv1.GitRequest) (*fleetv1.GitResponse, error)
@@ -581,6 +585,28 @@ type PullRequest struct {
 	Detail         string `json:"detail"`
 	// MergeMethods are "squash", "merge", "rebase", preferred first.
 	MergeMethods []string `json:"mergeMethods"`
+	// UpdatedAtMs is when it last changed on GitHub; 0 if not looked up.
+	UpdatedAtMs int64 `json:"updatedAtMs"`
+	// How many of its checks passed (or were skipped), failed and run.
+	ChecksPassed  int32 `json:"checksPassed"`
+	ChecksFailed  int32 `json:"checksFailed"`
+	ChecksPending int32 `json:"checksPending"`
+	// FailedChecks names the failed checks, at most 5.
+	FailedChecks []string     `json:"failedChecks"`
+	Reviews      []PullReview `json:"reviews"`
+	Comments     int32        `json:"comments"`
+	Commits      int32        `json:"commits"`
+	Labels       []string     `json:"labels"`
+	// AutoMerge is the method GitHub merges it with once it may: "squash",
+	// "merge", "rebase"; "" when auto-merge is off.
+	AutoMerge string `json:"autoMerge"`
+}
+
+// PullReview is a reviewer of a pull request (fleetv1.PullReview): State
+// is "approved", "changes_requested", "commented" or "requested".
+type PullReview struct {
+	Login string `json:"login"`
+	State string `json:"state"`
 }
 
 func pullOf(p *fleetv1.PullRequest) PullRequest {
@@ -592,9 +618,18 @@ func pullOf(p *fleetv1.PullRequest) PullRequest {
 		Additions: p.Additions, Deletions: p.Deletions, ChangedFiles: p.ChangedFiles,
 		CreatedAtMs: p.CreatedAtMs, MergedAtMs: p.MergedAtMs, CheckedAtMs: p.CheckedAtMs,
 		Detail: p.Detail, MergeMethods: []string{},
+		UpdatedAtMs: p.UpdatedAtMs, ChecksPassed: p.ChecksPassed, ChecksFailed: p.ChecksFailed, ChecksPending: p.ChecksPending,
+		FailedChecks: nonNil(p.FailedChecks), Reviews: make([]PullReview, 0, len(p.Reviews)),
+		Comments: p.Comments, Commits: p.Commits, Labels: nonNil(p.Labels),
 	}
 	for _, m := range p.MergeMethods {
 		out.MergeMethods = append(out.MergeMethods, enumName(m, "MERGE_METHOD_"))
+	}
+	for _, r := range p.Reviews {
+		out.Reviews = append(out.Reviews, PullReview{Login: r.Login, State: r.State})
+	}
+	if p.AutoMerge != fleetv1.MergeMethod_MERGE_METHOD_UNSPECIFIED {
+		out.AutoMerge = enumName(p.AutoMerge, "MERGE_METHOD_")
 	}
 	return out
 }
