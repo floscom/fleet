@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
 	"fleet/internal/ask"
 )
@@ -20,7 +21,8 @@ import (
 // askPoll is how often a waiting hook checks that its dialog is still open.
 const askPoll = 500 * time.Millisecond
 
-// pendingAsk is a hook waiting for the answer to its agent's questions.
+// pendingAsk is a hook waiting for the answer to its agent's questions,
+// or (perm set) for the decision on a permission it asks (permits.go).
 type pendingAsk struct {
 	id    string
 	agent string
@@ -29,20 +31,32 @@ type pendingAsk struct {
 	qs       []ask.Question
 	ev       adapter.HookEvent
 	asker    adapter.Asker
+	// perm is the tool call the dialog asks permission for, nil for
+	// questions; permitter answers it.
+	perm      *fleetv1.PermissionRequest
+	permitter adapter.Permitter
 	// reply gets the hook's output once answered (buffered).
 	reply chan []byte
+}
+
+// newPendingLocked records a hook waiting in a's dialog by/call; the caller
+// sets what it waits for.
+func (m *manager) newPendingLocked(a *agentRec, by, call string, ev adapter.HookEvent) *pendingAsk {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	p := &pendingAsk{id: hex.EncodeToString(b), agent: a.ID, by: by, call: call, ev: ev, reply: make(chan []byte, 1)}
+	if m.asks == nil {
+		m.asks = map[string]*pendingAsk{}
+	}
+	m.asks[p.id] = p
+	return p
 }
 
 // addAskLocked records that the hook of ev waits for the answer to qs,
 // asked in a's dialog by/call.
 func (m *manager) addAskLocked(a *agentRec, by, call string, qs []ask.Question, ev adapter.HookEvent, asker adapter.Asker) *pendingAsk {
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	p := &pendingAsk{id: hex.EncodeToString(b), agent: a.ID, by: by, call: call, qs: qs, ev: ev, asker: asker, reply: make(chan []byte, 1)}
-	if m.asks == nil {
-		m.asks = map[string]*pendingAsk{}
-	}
-	m.asks[p.id] = p
+	p := m.newPendingLocked(a, by, call, ev)
+	p.qs, p.asker = qs, asker
 	return p
 }
 
@@ -53,6 +67,9 @@ func (m *manager) awaitAnswer(ctx context.Context, p *pendingAsk) []byte {
 	defer func() {
 		m.mu.Lock()
 		delete(m.asks, p.id)
+		if p.perm != nil {
+			m.dropPermitLocked(p)
+		}
 		m.mu.Unlock()
 	}()
 	t := time.NewTicker(askPoll)
@@ -99,7 +116,7 @@ func (m *manager) asksOf(id string) []ask.Pending {
 	}
 	var open []pos
 	for _, p := range m.asks {
-		if p.agent != id || !a.live() {
+		if p.agent != id || p.perm != nil || !a.live() {
 			continue
 		}
 		if i := dialogIndex(a, p); i >= 0 {
@@ -123,7 +140,7 @@ func (m *manager) answer(ref, id string, ans ask.Answer) error {
 		return err
 	}
 	p, ok := m.asks[id]
-	if !ok || p.agent != a.ID || !m.askOpenLocked(p) {
+	if !ok || p.agent != a.ID || p.perm != nil || !m.askOpenLocked(p) {
 		return errf(codeNotFound, "the question was answered or is gone")
 	}
 	if err := ans.Check(p.qs); err != nil {

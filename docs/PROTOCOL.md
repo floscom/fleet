@@ -863,6 +863,12 @@ Other fields:
   `--effort`, `-m` and `-c model_reasoning_effort=…`), after `extra_args`.
 - `extra_args`: appended to the agent CLI's command line, after the
   per-adapter `args` from `config.toml`.
+- `secrets`: secrets to share with the agent before it starts, as
+  `EditSecretsRequest.add` does; the lines that tell the agent about them
+  (`EditSecretsResponse.text`) are appended to `prompt`, or go into the
+  system prompt when there is no prompt. `Agent.secrets` lists their names
+  from the first `agent_upserted` event on. Invalid ones fail the request
+  (`INVALID_ARGUMENT`) before anything starts.
 - `cols`, `rows`: initial terminal size, default 200x50, capped at 1000.
 
 Behaviour:
@@ -1042,6 +1048,36 @@ effort the adapter does not offer);
   then naming who answered. Its `text` is the bare message: the daemon
   types it wrapped in a `<fleet-message>` tag. Removing it fails the
   message.
+
+**`EditSecretsRequest{agent, add, remove}` → `EditSecretsResponse{agent, text, paths}`**
+
+- Shares secrets (an API key, a password, a credentials file) with an
+  agent without putting them into its conversation. Each `Secret{name,
+  value}` in `add` is written to a file of its own holding exactly
+  `value`: `<state dir>/secrets/<name>`, mode 0600 in a 0700 folder. The
+  state dir is `$FLEET_HOME/agents/<id>` (for a sandboxed agent, inside
+  `[sandbox] dir`, mounted read-only into its container at the same
+  path); the agent's session has the folder in `$FLEET_SECRETS`. A secret
+  of the same name is replaced. `remove` deletes secrets by name first
+  (unknown names are ignored).
+- `name` is like an environment variable's: a letter or `_`, then letters,
+  digits and `_`, at most 64 characters. `value` is bytes, 1 B to 64 KiB.
+  At most 50 secrets per agent. `add` needs a live agent; `remove` also
+  works on a finished one.
+- Values never go into the agent's transcript, `Agent`, `agents.json`, a
+  log or an event; only names do (`Agent.secrets`, sorted). The daemon
+  deletes an agent's secrets when the agent ends, and with its state dir.
+- `text` tells the agent about the secrets added, for the client to send
+  or queue, alone or after a message of the user's (the request itself
+  types nothing): a line `Secret <name>: <file>` for each, then one line
+  asking the agent to use them where a command needs them
+  (`"$(cat <file>)"`) without printing them, committing them or repeating
+  them in the chat. `paths` are the files, in the order of `add`. Both are
+  empty when nothing was added. A change comes as an `agent_upserted`
+  event.
+- Errors: `INVALID_ARGUMENT` (empty `agent`, neither `add` nor `remove`,
+  a bad name, an empty or too large value, a name twice, too many
+  secrets, the agent is not running); `NOT_FOUND`.
 
 **`SendMessageRequest{from, to, text, start, new_agent, no_reply}` → `SendMessageResponse{message, agent}`**
 
@@ -1417,6 +1453,21 @@ final class AgentTerminalController: NSViewController, TerminalViewDelegate {
     without a hook (a refused permission fires none): the daemon drops
     them once the agent's screen shows no dialog, and the agent returns to
     the state its own hooks last reported.
+    A permission dialog's hook waits for the user's decision (as does
+    the hook of an `AskUserQuestion` dialog, answered in the dashboard's
+    question form): meanwhile the tool call is listed in
+    `Agent.permissions` (`PermissionRequest`: the tool, a summary, the
+    file or address, what it runs or changes, and what "always allow"
+    would add from now on, in the CLI's own `permission_suggestions`).
+    The dashboard answers it over its web API (`POST
+    /api/agents/{id}/permit`: allow, allow always, or deny with a
+    message for the agent); there is no RPC for it. The dialog stays open
+    in the terminal meanwhile, and whichever answers first wins. The
+    request goes from the list once its hook ends: answered, the dialog
+    gone, or the daemon restarted (the dialog is then answered in the
+    terminal). The web stream sends requests in short (id, tool,
+    summary): what a call writes may be secret, and viewing needs no
+    token.
   - **codex**: `SessionStart` → WORKING (IDLE after `/clear`);
     `UserPromptSubmit`, `PreToolUse`, `PostToolUse` → WORKING;
     `PermissionRequest` → NEEDS_INPUT; `Stop` → IDLE; legacy `notify`

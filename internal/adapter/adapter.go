@@ -22,6 +22,8 @@
 //   - a choice of model and reasoning effort: implement Modeler, and
 //     ModelSwitcher to switch a running session.
 //   - questions answered in a form on the dashboard: implement Asker.
+//   - permission dialogs answered with Allow and Deny on the dashboard:
+//     implement Permitter.
 //   - images in the chat: implement TranscriptImager.
 //   - how much of the account's plan limits is used: implement Usager.
 //   - resuming sessions stopped by a usage limit once it resets: implement
@@ -127,6 +129,31 @@ type Asker interface {
 	// AnswerOutput is what the hook of ev prints to answer its questions
 	// (a was checked against them).
 	AnswerOutput(ev HookEvent, a ask.Answer) ([]byte, error)
+}
+
+// Permitter is implemented by adapters whose CLI asks permission for a
+// tool call in a dialog and whose hook can answer it: the hook runs
+// `fleet hook --wait`, the dashboard shows the request with Allow and Deny,
+// and the hook prints the decision. As with Asker, the dialog stays open in
+// the terminal meanwhile and whichever answers first wins.
+type Permitter interface {
+	// Permission returns the tool call a hook event asks permission for,
+	// ok=false if it asks none the dashboard can answer. The daemon fills
+	// in its Id, Subagent and AskedAtMs.
+	Permission(ev HookEvent) (req *fleetv1.PermissionRequest, ok bool)
+	// PermitOutput is what the hook of ev prints for the user's decision.
+	PermitOutput(ev HookEvent, d Decision) ([]byte, error)
+}
+
+// Decision answers a permission request.
+type Decision struct {
+	// Allow lets the call run; else it is denied.
+	Allow bool
+	// Always, with Allow, also allows what the request's Always lists from
+	// now on.
+	Always bool
+	// Message, with a denial, tells the agent why or what to do instead.
+	Message string
 }
 
 // TranscriptImager is implemented by Transcripters whose transcripts hold

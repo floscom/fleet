@@ -126,6 +126,7 @@ func newRunCmd() *cobra.Command {
 	var (
 		name, branch, prompt, clone, sandbox, model, effort string
 		pinned, worktree, attachTo, docker                  bool
+		secrets                                             []string
 	)
 	cmd := &cobra.Command{
 		Use:   "run <adapter> [path] [-- extra args]",
@@ -139,13 +140,16 @@ With --clone, the daemon clones a repository instead (no path).
 
 --docker runs the agent in a container that only sees its checkout
 (the server needs Docker and the image from "fleet sandbox build").
-Arguments after "--" are passed to the agent CLI.`,
+--secret shares a secret with the agent as a file (see "fleet secret"):
+NAME takes the value of the environment variable NAME, NAME=FILE the
+content of FILE. Arguments after "--" are passed to the agent CLI.`,
 		Example: `  fleet run claude
   fleet run codex code:api --prompt "fix the flaky test"
   fleet run claude ~/code/web --pinned --attach
   fleet run claude code:api --docker
   fleet run claude --clone owner/repo --docker --prompt "fix issue 42"
-  fleet run claude . --model fable --effort high`,
+  fleet run claude . --model fable --effort high
+  fleet run claude code:infra --secret CF_TOKEN --prompt "deploy the worker"`,
 		Args: cobra.ArbitraryArgs, // validated below; args after "--" are the agent's
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var extra []string
@@ -161,6 +165,13 @@ Arguments after "--" are passed to the agent CLI.`,
 			req := &fleetv1.RunAgentRequest{
 				Adapter: args[0], Name: name, Branch: branch, Prompt: prompt, ExtraArgs: extra,
 				Model: model, Effort: effort,
+			}
+			for _, s := range secrets {
+				sec, err := parseRunSecret(s)
+				if err != nil {
+					return err
+				}
+				req.Secrets = append(req.Secrets, sec)
 			}
 			if clone != "" {
 				if len(args) == 2 || pinned || worktree {
@@ -238,6 +249,7 @@ Arguments after "--" are passed to the agent CLI.`,
 	f.StringVar(&model, "model", "", `model, e.g. "opus" (see "fleet adapters"; default: the CLI's own)`)
 	f.StringVar(&effort, "effort", "", `reasoning effort, e.g. "high" (default: the CLI's own)`)
 	f.BoolVar(&attachTo, "attach", false, "attach to the agent's terminal right away")
+	f.StringArrayVar(&secrets, "secret", nil, "share a secret: NAME (from $NAME) or NAME=FILE; repeatable")
 	return cmd
 }
 

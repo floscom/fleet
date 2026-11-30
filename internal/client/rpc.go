@@ -128,6 +128,12 @@ func (c *Client) EditQueue(ctx context.Context, in *fleetv1.EditQueueRequest) (*
 	return r.GetAgent(), err
 }
 
+// EditSecrets shares secrets with an agent or deletes them.
+func (c *Client) EditSecrets(ctx context.Context, in *fleetv1.EditSecretsRequest) (*fleetv1.EditSecretsResponse, error) {
+	return unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EditSecrets{EditSecrets: in}},
+		(*fleetv1.ServerMessage).GetEditSecrets)
+}
+
 // SendText types text into an agent's terminal, pressing Enter if submit.
 func (c *Client) SendText(ctx context.Context, agent, text string, submit bool) error {
 	_, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_SendText{SendText: &fleetv1.SendTextRequest{Agent: agent, Text: text, Submit: submit}}},

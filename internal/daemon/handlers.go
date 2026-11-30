@@ -216,6 +216,12 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 			return err
 		}
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_EditQueue{EditQueue: &fleetv1.EditQueueResponse{Agent: a}}})
+	case *fleetv1.ClientMessage_EditSecrets:
+		r, err := d.agents.editSecrets(msg.EditSecrets)
+		if err != nil {
+			return err
+		}
+		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_EditSecrets{EditSecrets: r}})
 	case *fleetv1.ClientMessage_SendMessage:
 		b, a, err := d.agents.sendMessage(c.ctx, msg.SendMessage)
 		if err != nil {

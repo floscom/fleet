@@ -14,7 +14,7 @@ const adapters = [{ id: 'claude', available: true }, { id: 'codex', available: t
 
 function dashboard(storage = new Map(), storageBlocked = false) {
   const roots = [{ name: 'one', path: '/code/one' }, { name: 'two', path: '/code/two' }];
-  const launch = { host: '', path: '/code/one', adapter: '', adapterRoot: '', adapters, images: [] };
+  const launch = { host: '', path: '/code/one', adapter: '', adapterRoot: '', adapters, images: [], secrets: [] };
   const S = { server: { id: 'local' }, agents: new Map(), remote: new Map() };
   const context = vm.createContext({
     S, launch, Date, root: roots[0],
@@ -173,9 +173,11 @@ test('a folder starts in the most specific root around it, however it was found'
   d.launch.path = '/code/two/sub';
   d.launch.adapter = 'shell';
   d.launch.then = 'stay';
+  d.launch.secrets = [{ name: 'CF_TOKEN', value: 'abc' }];
   await vm.runInContext('startSession({ preventDefault() {} })', d.context);
   assert.equal(sent.root, 'two');
   assert.equal(sent.path, 'sub');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.secrets)), [{ name: 'CF_TOKEN', value: 'abc' }]);
 });
 
 test('a GitHub repository is read from its name or a link to it', () => {

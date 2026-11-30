@@ -28,7 +28,7 @@ import (
 )
 
 // testAdapter runs `sh -c <extra args joined>` (default: sleep 60), with
-// $TEST_TRUST_DIR set to LaunchRequest.TrustDir and $TEST_IMAGES to its
+// $TEST_TRUST_DIR set to LaunchRequest.TrustDir, $TEST_PROMPT to its Prompt and $TEST_IMAGES to its
 // Images, one per line. Its DetectPrompt matches
 // testDialog on the screen, DetectLogin testLogin, and DialogOpen
 // testQuestion; the work of a "working" hook with detail testWork is gone
@@ -58,7 +58,7 @@ func (testAdapter) Launch(_ context.Context, req adapter.LaunchRequest) (*adapte
 	}
 	return &adapter.LaunchSpec{
 		Argv:      []string{"/bin/sh", "-c", script},
-		Env:       map[string]string{"TEST_TRUST_DIR": req.TrustDir, "TEST_IMAGES": strings.Join(req.Images, "\n")},
+		Env:       map[string]string{"TEST_TRUST_DIR": req.TrustDir, "TEST_IMAGES": strings.Join(req.Images, "\n"), "TEST_PROMPT": req.Prompt},
 		SessionID: "sess-" + req.AgentID,
 	}, nil
 }
@@ -164,6 +164,21 @@ func (testAdapter) Questions(ev adapter.HookEvent) ([]ask.Question, bool) {
 
 func (testAdapter) AnswerOutput(_ adapter.HookEvent, a ask.Answer) ([]byte, error) {
 	return json.Marshal(a)
+}
+
+// Permission asks permission for the call of an "ask" hook whose call
+// starts with "p" (adapter.Permitter); PermitOutput gives the decision as
+// JSON.
+func (testAdapter) Permission(ev adapter.HookEvent) (*fleetv1.PermissionRequest, bool) {
+	_, call, _ := strings.Cut(string(ev.Payload), "/")
+	if ev.Event != "ask" || !strings.HasPrefix(call, "p") {
+		return nil, false
+	}
+	return &fleetv1.PermissionRequest{Tool: "Bash", Summary: call, Always: []string{"always " + call}}, true
+}
+
+func (testAdapter) PermitOutput(_ adapter.HookEvent, d adapter.Decision) ([]byte, error) {
+	return json.Marshal(d)
 }
 
 // unavailableAdapter is never installed.

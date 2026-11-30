@@ -37,7 +37,7 @@
 
   // What the page shows, and choices kept in this browser.
   const U = {
-    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs'
+    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions'
     key: '', // agent key of the session shown
     groupBy: load('fleet.groupBy', 'folder'),
     collapsed: new Set(load('fleet.collapsed', [])),
@@ -506,11 +506,12 @@
   // --------------------------------------------------------------- routes
   //
   // The address names the view: #/ (phones: the session list; desktops: a
-  // new session), #/new, #/devices, #/teams, #/prs and #/s/<agent key>. A `fleet web`
+  // new session), #/new, #/devices, #/teams, #/prs, #/permissions and
+  // #/s/<agent key>. A `fleet web`
   // link's #token=... is taken before (takeLinkToken).
 
   function parseRoute() {
-    const m = /^#\/(s|new|devices|teams|prs)(?:\/(.+))?$/.exec(location.hash);
+    const m = /^#\/(s|new|devices|teams|prs|permissions)(?:\/(.+))?$/.exec(location.hash);
     if (!m) return { view: 'home', key: '' };
     if (m[1] === 's') {
       let key = '';
@@ -547,6 +548,7 @@
     renderSideList();
     renderSideFoot();
     renderPRNav();
+    renderPermNav();
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
@@ -576,6 +578,7 @@
     if (U.view === 'devices') return renderDevices();
     if (U.view === 'teams') return renderTeams();
     if (U.view === 'prs') return renderPulls();
+    if (U.view === 'permissions') return renderPerms();
     // Phones: the list is the screen; whatever main showed slides away.
     if (U.view === 'home' && small()) return;
     if (!admin) return lockedView(main);
@@ -766,6 +769,7 @@
     return h('div', 'side-tools',
       h('a', { id: 'new-btn', class: 'new-btn not-phone', href: '#/new', title: 'Start a session (N)' }, icon('plus'), 'New session', h('kbd', null, 'N')),
       h('a', { id: 'pr-nav', class: 'nav-link not-phone', href: '#/prs', title: 'Pull requests' }, icon('pr'), h('span', 'grow', 'Pull requests'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+      h('a', { id: 'perm-nav', class: 'nav-link not-phone', href: '#/permissions', title: 'Permissions' }, icon('shield'), h('span', 'grow', 'Permissions'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Group sessions', title: 'Group sessions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => groupMenu(ev.currentTarget) }, icon('sliders', 'i-sm'))));
@@ -847,8 +851,11 @@
 
     const waiting = live.filter((x) => x.a.state === 'needs_input');
     if (waiting.length && !words.length) {
+      // Phones have no sidebar link to the permissions: the card leads there.
+      const asks = waiting.reduce((n, x) => n + (x.a.permissions || []).length, 0);
       kids.push(h('section', { class: 'attn', 'aria-label': 'Sessions that need you' },
-        h('div', 'attn-h', icon('alert'), waiting.length === 1 ? 'Needs you' : `${waiting.length} sessions need you`),
+        h('div', 'attn-h', icon('alert'), h('span', 'grow', waiting.length === 1 ? 'Needs you' : `${waiting.length} sessions need you`),
+          asks ? h('a', { class: 'attn-link on-phone', href: '#/permissions', 'aria-label': `Permissions, ${plural(asks, 'request')} waiting` }, icon('shield'), 'Permissions', h('span', 'attn-n', String(asks)), icon('chevron-right')) : null),
         waiting.map(({ a, host }) => h('a', { class: 'attn-item', href: chatHash(host, a.id) },
           avatar(a, host),
           h('div', 'row-main', h('div', 'row-name', label(a)), h('div', 'attn-q', a.stateDetail || 'Waiting for you in its terminal')),
@@ -2373,6 +2380,372 @@
     if (U.view === 'prs') renderPulls();
   }
 
+  // -------------------------------------------------------- permissions
+  //
+  // #/permissions: the tool calls the sessions of every machine wait to be
+  // allowed to make (a command, a file edit, a web page, an MCP tool), the
+  // oldest first, each with Allow, Always allow (when the agent CLI offers
+  // it: it also allows what it lists from now on) and Deny (with a word for
+  // the agent). Sessions that wait for you another way (a question, a
+  // dialog fleet cannot answer) follow. The chat of a session that waits
+  // shows the same card above its message box.
+  //
+  // Agents carry their requests in short (anyone may watch the agents, and
+  // what a call writes may be secret); the rest comes from
+  // GET .../permissions, for the admin.
+
+  const PERM_RETRY_MS = 3000;
+  const PM = {
+    detail: new Map(), // agent key + '/' + request id -> the request in full
+    loading: new Set(), // agent keys whose requests are being fetched
+    fetched: new Map(), // agent key -> when they were fetched last
+    timers: new Map(), // agent key -> a fetch waiting for PERM_RETRY_MS
+    ui: new Map(), // agent key + '/' + request id -> {busy, denying, note}
+    sig: '', // what the view drew last: renderPermsSoon draws only changes
+  };
+
+  const agentAPI = (host, id, rest) =>
+    (host ? `/api/hosts/${encodeURIComponent(host)}/agents/` : '/api/agents/') + encodeURIComponent(id) + '/' + rest;
+  const permKey = (host, a, p) => agentKey(host, a.id) + '/' + p.id;
+
+  // permList lists the requests of every live session, the oldest first.
+  function permList() {
+    const out = [];
+    for (const { a, host } of allAgents()) {
+      if (isFinished(a)) continue;
+      for (const p of a.permissions || []) out.push({ p, a, host });
+    }
+    return out.sort((x, y) => (x.p.askedAtMs || 0) - (y.p.askedAtMs || 0));
+  }
+
+  // otherWaiting lists the live sessions that wait for you without a
+  // request fleet can answer.
+  const otherWaiting = () => allAgents().filter(({ a }) => !isFinished(a) && a.state === 'needs_input' && !(a.permissions || []).length);
+
+  // permFull is request x.p in full once fetched, else as its agent carries
+  // it (and the fetch starts).
+  function permFull(x) {
+    const full = PM.detail.get(permKey(x.host, x.a, x.p));
+    if (full) return full;
+    loadPerms(x.host, x.a.id);
+    return x.p;
+  }
+
+  // loadPerms fetches the requests of agent id of host in full, at most
+  // once in PERM_RETRY_MS, and draws them.
+  async function loadPerms(host, id) {
+    const k = agentKey(host, id);
+    if (!admin || PM.loading.has(k) || PM.timers.has(k)) return;
+    const wait = (PM.fetched.get(k) || 0) + PERM_RETRY_MS - Date.now();
+    if (wait > 0) {
+      PM.timers.set(k, setTimeout(() => {
+        PM.timers.delete(k);
+        repaintPerms(host, id);
+      }, wait));
+      return;
+    }
+    PM.loading.add(k);
+    PM.fetched.set(k, Date.now());
+    try {
+      const r = await api('GET', agentAPI(host, id, 'permissions'));
+      for (const key of PM.detail.keys()) if (key.startsWith(k + '/')) PM.detail.delete(key);
+      for (const p of (r && r.permissions) || []) PM.detail.set(k + '/' + p.id, p);
+    } catch {
+      // Shown in short meanwhile; tried again on the next change.
+    }
+    PM.loading.delete(k);
+    repaintPerms(host, id);
+  }
+
+  // repaintPerms draws the requests of agent id of host again, where they
+  // show.
+  function repaintPerms(host, id) {
+    if (U.view === 'permissions') renderPerms();
+    if (chat.open && chat.host === host && chat.id === id) {
+      renderChatPerms();
+      renderDialogCard();
+      renderChatStatus();
+    }
+  }
+
+  // renderPermNav puts the count on the sidebar's Permissions link (on
+  // phones the sidebar's "Needs you" card leads there).
+  function renderPermNav() {
+    const live = new Set();
+    for (const x of permList()) live.add(permKey(x.host, x.a, x.p));
+    for (const key of PM.detail.keys()) if (!live.has(key)) PM.detail.delete(key);
+    for (const key of PM.ui.keys()) if (!live.has(key)) PM.ui.delete(key);
+    const n = live.size;
+    const say = n ? `${plural(n, 'request')} waiting` : 'nothing waiting';
+    const el = $('perm-nav');
+    if (!el) return;
+    el.setAttribute('aria-current', U.view === 'permissions' ? 'page' : 'false');
+    el.setAttribute('aria-label', `Permissions, ${say}`);
+    el.title = `Permissions: ${say}`;
+    const c = el.querySelector('.nav-n');
+    c.textContent = n ? String(n) : '';
+    c.classList.toggle('wait', n > 0);
+  }
+
+  // What a tool asks to do, by its name.
+  const PERM_TOOLS = [
+    [/^(Bash|PowerShell|Monitor)$/, 'terminal', 'Run a command', 'Run'],
+    [/^(Edit|MultiEdit)$/, 'pencil', 'Edit a file', 'Allow'],
+    [/^Write$/, 'pencil', 'Write a file', 'Allow'],
+    [/^NotebookEdit$/, 'pencil', 'Edit a notebook', 'Allow'],
+    [/^WebFetch$/, 'globe', 'Fetch a web page', 'Allow'],
+    [/^WebSearch$/, 'search', 'Search the web', 'Allow'],
+    [/^Read$/, 'file', 'Read a file', 'Allow'],
+    [/^(Glob|Grep|LS)$/, 'search', 'Search files', 'Allow'],
+    [/^ExitPlanMode$/, 'checklist', 'Approve the plan', 'Approve'],
+  ];
+
+  function permWhat(p) {
+    for (const [re, ic, text, yes] of PERM_TOOLS) if (re.test(p.tool || '')) return { ic, text, yes };
+    const m = /^mcp__(.+?)__(.+)$/.exec(p.tool || '');
+    if (m) return { ic: 'layers', text: `Use ${m[2].replace(/_/g, ' ')} (${m[1]})`, yes: 'Allow' };
+    return { ic: 'alert', text: `Use ${p.tool || 'a tool'}`, yes: 'Allow' };
+  }
+
+  // permBody shows what the call runs, changes or sends.
+  function permBody(p) {
+    if (!p.body) return null;
+    if (p.bodyKind === 'diff') {
+      return h('div', { class: 'perm-body diff', role: 'group', 'aria-label': 'The change' }, p.body.split('\n').map((l) => {
+        const mark = l[0];
+        const sign = mark === '+' || mark === '-';
+        return h('div', 'dr' + (mark === '+' ? ' add' : mark === '-' ? ' del' : ''),
+          h('span', { class: 'sg', 'aria-hidden': 'true' }, sign ? mark : ''),
+          h('span', 'lc', sign || mark === ' ' ? l.slice(1) : l));
+      }));
+    }
+    return h('pre', 'perm-body ' + (p.bodyKind || 'text'), p.body);
+  }
+
+  // permWho names the session that asks, where it runs and in what folder.
+  function permWho(x) {
+    const { a, host } = x;
+    const folder = baseName(folderOf(a));
+    return h('div', 'prv-who perm-who',
+      logo(a.adapter),
+      h('a', { class: 'trunc', href: chatHash(host, a.id), title: `Open the session ${label(a)}` }, label(a)),
+      host ? h('span', 'nowrap', '· ' + hostName(host)) : null,
+      folder ? h('span', { class: 'nowrap', title: folderOf(a) }, '· ' + folder) : null);
+  }
+
+  // permCard is request x.p of session x.a with its answers; listed (the
+  // view) names the session, else (the chat) a bar says who asks.
+  function permCard(x, listed, more) {
+    const { a, host } = x;
+    const p = permFull(x);
+    const k = permKey(host, a, p);
+    const ui = PM.ui.get(k) || {};
+    const what = permWhat(p);
+    const full = PM.detail.has(k);
+    const set = (o) => {
+      PM.ui.set(k, { ...(PM.ui.get(k) || {}), ...o });
+      repaintPerms(host, a.id);
+    };
+
+    const head = h('div', 'perm-h',
+      h('span', 'perm-ic', icon(what.ic)),
+      h('div', 'perm-ht',
+        h('div', 'perm-what', h('span', null, what.text), p.subagent ? h('span', { class: 'perm-tag', title: `Subagent ${p.subagent}` }, 'subagent') : null),
+        p.target ? h('div', { class: 'perm-target', title: p.target }, p.target) : null),
+      p.askedAtMs ? relTime(p.askedAtMs, 'perm-time', true) : null);
+
+    let detail;
+    if (full) detail = [p.description ? h('p', 'perm-desc', p.description) : null, permBody(p)];
+    else detail = h('pre', 'perm-body text', p.summary || p.tool);
+
+    const busy = ui.busy || '';
+    const acts = [];
+    let always = null;
+    if (ui.denying) {
+      const note = h('textarea', {
+        class: 'input perm-note', rows: 2, 'data-focus': 'note-' + k, disabled: !!busy,
+        placeholder: 'Tell the agent why, or what to do instead (optional)', 'aria-label': 'Why you deny it (optional)',
+        oninput: (ev) => PM.ui.set(k, { ...(PM.ui.get(k) || {}), note: ev.target.value }),
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+            ev.preventDefault();
+            permit(x, p, false, false);
+          } else if (ev.key === 'Escape') {
+            ev.stopPropagation();
+            set({ denying: false });
+          }
+        },
+      });
+      note.value = ui.note || '';
+      acts.push(note, h('div', 'perm-btns',
+        h('button', { type: 'button', class: 'btn sm danger', 'data-focus': 'deny-send-' + k, disabled: !!busy, onclick: () => permit(x, p, false, false) },
+          busy === 'deny' ? h('span', 'spin') : icon('x'), busy === 'deny' ? 'Denying…' : p.tool === 'ExitPlanMode' ? 'Keep planning' : 'Deny'),
+        h('button', { type: 'button', class: 'btn sm', 'data-focus': 'deny-cancel-' + k, disabled: !!busy, onclick: () => set({ denying: false }) }, 'Back')));
+    } else if (admin && full) {
+      acts.push(h('div', 'perm-btns',
+        h('button', { type: 'button', class: 'btn sm primary', 'data-focus': 'allow-' + k, disabled: !!busy, onclick: () => permit(x, p, true, false) },
+          busy === 'allow' ? h('span', 'spin') : icon('check'), busy === 'allow' ? 'Allowing…' : what.yes),
+        (p.always || []).length ? h('button', {
+          type: 'button', class: 'btn sm', 'data-focus': 'always-' + k, disabled: !!busy, onclick: () => permit(x, p, true, true),
+          title: 'Also allows from now on: ' + p.always.join('; '),
+        }, busy === 'always' ? h('span', 'spin') : null, busy === 'always' ? 'Allowing…' : 'Always allow') : null,
+        h('button', { type: 'button', class: 'btn sm', 'data-focus': 'deny-' + k, disabled: !!busy, onclick: () => {
+          set({ denying: true });
+          document.querySelector(`[data-focus="${CSS.escape('note-' + k)}"]`)?.focus();
+        } }, p.tool === 'ExitPlanMode' ? 'Keep planning…' : 'Deny…')));
+      if ((p.always || []).length) {
+        always = h('div', 'perm-always', h('span', null, h('strong', null, 'Always allow'), ' also allows from now on:'),
+          p.always.length === 1 ? h('span', 'perm-rule', p.always[0]) : h('ul', null, p.always.map((t) => h('li', 'perm-rule', t))));
+      }
+    } else if (admin) {
+      acts.push(h('p', 'perm-wait', h('span', 'spin'), 'Reading the request…'));
+    }
+
+    const body = h('div', 'perm-in', head, listed ? permWho(x) : null, detail, always, acts.length ? h('div', 'perm-acts', acts) : null);
+    if (listed) return h('article', { class: 'perm listed', 'aria-label': `${what.text}: ${p.summary || p.tool}` }, body);
+    return h('section', { class: 'perm in-chat', 'aria-label': `${AGENT_NAMES[a.adapter] || 'The agent'} asks permission` },
+      h('div', 'dlgcard-h', icon('shield'),
+        h('span', 'grow trunc', `${AGENT_NAMES[a.adapter] || 'The agent'} asks permission` + (more > 1 ? ` · 1 of ${more}` : '')),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => openInsp('terminal') }, 'Terminal')),
+      body);
+  }
+
+  // permit answers request p of x.a: allow (always: what it lists from now
+  // on too) or deny, with the note typed for the agent.
+  async function permit(x, p, allow, always) {
+    const { a, host } = x;
+    const k = permKey(host, a, p);
+    const ui = PM.ui.get(k) || {};
+    if (ui.busy) return;
+    PM.ui.set(k, { ...ui, busy: allow ? (always ? 'always' : 'allow') : 'deny' });
+    repaintPerms(host, a.id);
+    const message = allow ? '' : (ui.note || '').trim();
+    let gone = false;
+    try {
+      await api('POST', agentAPI(host, a.id, 'permit'), { permission: p.id, allow, always, message });
+      gone = true;
+      if (U.view === 'permissions') toast(`${allow ? 'Allowed' : 'Denied'}: ${p.summary || p.tool}`);
+    } catch (e) {
+      if (e.status === 404) {
+        gone = true;
+        toast('It was answered already, or the agent no longer asks', 'warn');
+      } else toast(`Could not answer: ${e.message}`, 'error');
+    }
+    if (!gone) {
+      PM.ui.set(k, { ...(PM.ui.get(k) || {}), busy: '' });
+      repaintPerms(host, a.id);
+      return;
+    }
+    PM.ui.delete(k);
+    PM.detail.delete(k);
+    // The daemon has the agent work again unless another dialog waits;
+    // its update follows.
+    const cur = findAgent(host, a.id);
+    if (!cur) return repaintPerms(host, a.id);
+    const left = (cur.permissions || []).filter((q) => q.id !== p.id);
+    const state = !left.length && cur.state === 'needs_input' && cur.stateDetail === p.summary ? 'working' : cur.state;
+    putAgent(host, { ...cur, permissions: left, state, stateDetail: state === cur.state ? cur.stateDetail : '' });
+  }
+
+  // focusState notes the element of box with a data-focus that has the
+  // focus, and its caret; refocus puts it back after box was drawn again.
+  function focusState(box) {
+    const el = document.activeElement;
+    if (!el || !box.contains(el) || !el.dataset.focus) return null;
+    return { key: el.dataset.focus, start: el.selectionStart, end: el.selectionEnd };
+  }
+
+  function refocus(box, f) {
+    if (!f) return;
+    const el = box.querySelector(`[data-focus="${CSS.escape(f.key)}"]`);
+    if (!el || el.disabled) return;
+    el.focus({ preventScroll: true });
+    if (f.start != null && el.setSelectionRange) {
+      try {
+        el.setSelectionRange(f.start, f.end);
+      } catch {}
+    }
+  }
+
+  function renderPermsSoon() {
+    if (U.view === 'permissions' && permsSig() !== PM.sig) renderPerms();
+  }
+
+  function permsSig() {
+    return JSON.stringify([admin, S.snapshotDone,
+      permList().map((x) => {
+        const k = permKey(x.host, x.a, x.p);
+        const ui = PM.ui.get(k) || {};
+        return [k, x.p.summary, label(x.a), x.a.adapter, folderOf(x.a), PM.detail.has(k), ui.busy || '', !!ui.denying];
+      }),
+      otherWaiting().map(({ a, host }) => [agentKey(host, a.id), label(a), a.stateDetail])]);
+  }
+
+  function renderPerms() {
+    const main = $('main');
+    if (!admin) return lockedView(main);
+    const page = main.querySelector('.page');
+    const top = page ? page.scrollTop : 0;
+    const f = focusState(main);
+    PM.sig = permsSig();
+    const lead = leadBtn();
+    const list = permList();
+    const others = otherWaiting();
+    const sub = h('p', 'page-sub', list.length ? `${plural(list.length, 'request')} waiting for you` : 'Nothing waits to be allowed');
+
+    let body;
+    if (!list.length && !others.length) {
+      body = h('div', 'no-chat prv-empty',
+        h('span', 'big-ic', icon('shield', 'i-lg')),
+        h('h2', null, S.snapshotDone ? 'Nothing to allow' : 'Loading…'),
+        S.snapshotDone ? h('p', null, 'When a session asks to run a command, change a file or use a tool it may not use on its own, it waits here until you allow it.') : null);
+    } else {
+      body = [];
+      if (list.length) body.push(h('div', 'perm-list', list.map((x) => permCard(x, true))));
+      if (others.length) {
+        body.push(h('section', { class: 'prv-sec', 'aria-label': 'Also waiting for you' },
+          h('h2', 'sec-title', 'Also waiting for you', h('span', 'muted', String(others.length))),
+          h('ul', 'list-card prv-list', others.map(({ a, host }) => h('li', null,
+            h('a', { class: 'perm-other', href: chatHash(host, a.id) },
+              avatar(a, host),
+              h('div', 'row-main', h('div', 'row-name', label(a)), h('div', 'attn-q', a.stateDetail || 'Waits in its terminal')),
+              h('span', 'attn-go', 'Answer')))))));
+      }
+    }
+
+    fill(main, h('div', 'view',
+      lead ? h('div', 'topbar', lead, h('h1', null, 'Permissions')) : null,
+      h('div', 'page', h('div', 'page-in perm-page',
+        h('div', 'page-h', h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Permissions'), sub)),
+        body))));
+    const p2 = main.querySelector('.page');
+    if (p2) p2.scrollTop = top;
+    refocus(main, f);
+  }
+
+  // permShown: the open session waits on a request answered in its card.
+  const permShown = () => admin && chatLive() && !!(chat.agent.permissions || []).length;
+
+  // renderChatPerms shows the first request the open session waits on,
+  // with its answers, above the message box; the terminal's dialog card
+  // steps back meanwhile.
+  function renderChatPerms() {
+    if (!C.perm) return;
+    const ps = permShown() ? chat.agent.permissions : [];
+    const x = ps.length ? { p: ps[0], a: chat.agent, host: chat.host } : null;
+    let sig = '';
+    if (x) {
+      const k = permKey(x.host, x.a, x.p);
+      const ui = PM.ui.get(k) || {};
+      sig = JSON.stringify([k, ps.length, PM.detail.has(k), ui.busy || '', !!ui.denying]);
+    }
+    if (C.permSig === sig) return;
+    C.permSig = sig;
+    const f = focusState(C.perm);
+    fill(C.perm, x ? permCard(x, false, ps.length) : null);
+    refocus(C.perm, f);
+  }
+
   // limitAction posts body to the open session's resume route: resume now,
   // or switch auto-resume after a usage limit.
   async function limitAction(btn, body, done) {
@@ -2416,6 +2789,7 @@
     askForm: null, // the form of asks[0]
     images: [], // {data (base64), url (data: URL), name} to send with the next message; no data yet while read
     videos: [], // uploaded to the agent's machine for the next message (see addVideos)
+    secrets: [], // {name, value} to share with the next message (see secretDialog)
     keys: false, // the keys for the terminal's dialogs show
     prUI: new Map(), // pull request URL -> {method, deleteBranch, armed (ms), busy}
     gitUI: {}, // {busy: the git action in flight, armed: when force push was clicked once, note: {text, error}}
@@ -2470,7 +2844,7 @@
     chat.seq++;
     Object.assign(chat, {
       open: true, host, id, agent: findAgent(host, id), sending: false, held: false, model: null, switching: false, switchedAt: 0,
-      interrupting: false, queueing: false, asks: [], askForm: null, images: [], videos: [], keys: false, gitUI: {},
+      interrupting: false, queueing: false, asks: [], askForm: null, images: [], videos: [], secrets: [], keys: false, gitUI: {},
     });
     chat.answered.clear();
     chat.prUI.clear();
@@ -2539,6 +2913,7 @@
     chat.open = false;
     chat.seq++;
     chat.videos = dropVideos(chat.videos);
+    chat.secrets = [];
     stopScreen();
     clearTimeout(files.timer);
     revokeFileURL();
@@ -2579,6 +2954,8 @@
     C.log = h('div', { class: 'col', role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite' });
     C.scroll = h('div', 'cscroll', C.log);
     C.ask = h('div');
+    C.perm = h('div');
+    C.permSig = '';
     C.dlg = h('div');
     // The dialog card of the chat shown before went with its view.
     C.dlgPre = C.dlgLogin = null;
@@ -2588,7 +2965,7 @@
     C.compBox = h('div');
     C.status = h('div', { class: 'dock-status', role: 'status', 'aria-live': 'polite' });
     C.comp = null;
-    const dock = h('div', 'dock', h('div', 'dock-in', C.ask, C.dlg, C.keys, C.queue, C.compBox, C.status));
+    const dock = h('div', 'dock', h('div', 'dock-in', C.ask, C.perm, C.dlg, C.keys, C.queue, C.compBox, C.status));
     stickToBottom(C.scroll, dock);
     C.root = h('div', 'view chat', C.head, C.banners, C.scroll, dock);
     fill($('main'), C.root);
@@ -2700,6 +3077,7 @@
     if (!chat.open || !C.compBox) return;
     const a = chat.agent;
     renderChatAsk();
+    renderChatPerms();
     renderDialogCard();
     renderKeys();
     renderQueue();
@@ -2739,6 +3117,7 @@
     else if (chat.switching) t = 'Switching the model…';
     else if (askShown()) t = 'A message sent now answers none of the questions: the agent reads it instead.';
     else if (chat.interrupting) t = 'Interrupting…';
+    else if (permShown()) t = 'Answer the request above. Text sent now is typed into the terminal’s dialog, without Enter.';
     else if (chatDialog()) t = 'In a dialog, Send types your text without pressing Enter: Enter picks the highlighted option.';
     else if (a.state === 'working') t = (a.stateDetail ? a.stateDetail + '…' : 'Working… replies show as the agent writes them') + (keyboard() ? ' · Ctrl+C interrupts' : '');
     else if (a.state === 'starting') t = 'Starting the agent…';
@@ -2781,7 +3160,7 @@
 
   // A dialog in the terminal the chat has no form for (a permission, a
   // trust prompt, a menu): its screen and the keys, under the chat.
-  const dialogShown = () => chatLive() && !askShown() && (chatDialog() || chat.held);
+  const dialogShown = () => chatLive() && !askShown() && !permShown() && (chatDialog() || chat.held);
 
   function renderDialogCard() {
     if (!C.dlg) return;
@@ -2899,6 +3278,7 @@
     const thumbs = h('div', 'attach-list');
     const file = h('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     const attach = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Attach images or files', title: 'Attach images or files (or paste, or drop them)', onclick: () => file.click() }, icon('clip'));
+    const secretBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Share a secret', onclick: openChatSecret }, icon('key'));
     const modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatModelMenu(ev.currentTarget) });
     const effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatEffortMenu(ev.currentTarget) });
     const keysBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Terminal keys', title: 'Keys for the agent’s own dialogs', 'aria-pressed': 'false', onclick: () => { chat.keys = !chat.keys; renderKeys(); api_.update(); } }, icon('keyboard'));
@@ -2907,7 +3287,7 @@
     const send = h('button', { type: 'submit', class: 'send', 'aria-label': 'Send' }, icon('arrow-up'));
     const prog = sendBar();
     const form = h('form', { class: 'composer', novalidate: true },
-      prog.el, thumbs, ta, h('div', 'ctoolbar', attach, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, send), file);
+      prog.el, thumbs, ta, h('div', 'ctoolbar', attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, send), file);
 
     const fit = () => {
       ta.style.height = 'auto';
@@ -2944,9 +3324,10 @@
       sendMessage();
     });
     thumbs.addEventListener('click', (ev) => {
-      const b = ev.target.closest('button[data-image], button[data-video]');
+      const b = ev.target.closest('button[data-image], button[data-video], button[data-secret]');
       if (!b) return;
       if (b.dataset.video) dropVideos(chat.videos.splice(Number(b.dataset.video), 1));
+      else if (b.dataset.secret) chat.secrets.splice(Number(b.dataset.secret), 1);
       else chat.images.splice(Number(b.dataset.image), 1);
       api_.paint();
       if (!touch()) ta.focus();
@@ -2955,7 +3336,7 @@
     const api_ = {
       el: form, ta, fit, progress: prog.set,
       paint() {
-        renderThumbs(thumbs, chat.images, chat.videos);
+        renderThumbs(thumbs, chat.images, chat.videos, chat.secrets);
         api_.update();
       },
       update() {
@@ -2970,15 +3351,19 @@
             : chatDialog() ? 'Type into the dialog (Enter is not pressed)'
               : keyboard() ? `Message ${short} · Enter sends, Shift+Enter adds a line` : 'Message ' + short;
         attach.disabled = !live || shell || chat.sending || askShown();
+        secretBtn.disabled = !live || shell || chat.sending || askShown();
+        const shared = (a.secrets || []).length;
+        secretBtn.title = `Share a secret, such as an API key: ${short} gets it as a file, the chat only its name` + (shared ? ` · ${shared} shared` : '');
+        secretBtn.classList.toggle('has', shared > 0);
         stop.hidden = !chatBusy();
         stop.disabled = chat.interrupting;
         queueBtn.hidden = !live || shell;
-        queueBtn.disabled = chat.queueing || askShown() || chat.images.length > 0 || (!ta.value.trim() && !chat.videos.length);
+        queueBtn.disabled = chat.queueing || askShown() || chat.images.length > 0 || (!ta.value.trim() && !chat.videos.length && !chat.secrets.length);
         queueBtn.title = chat.images.length ? 'Images cannot be queued: send them now'
           : `Queue it: sent once ${short} is done${keyboard() ? ` (${MAC ? '⌥' : 'Alt+'}Enter)` : ''}`;
         keysBtn.hidden = shell || !live;
         keysBtn.setAttribute('aria-pressed', String(chat.keys || dialogShown()));
-        send.disabled = !live || shell || chat.sending || (!ta.value.trim() && !chat.images.length && !chat.videos.length);
+        send.disabled = !live || shell || chat.sending || (!ta.value.trim() && !chat.images.length && !chat.videos.length && !chat.secrets.length);
         // model and effort
         const m = chat.model;
         modelBtn.hidden = !m;
@@ -3086,11 +3471,12 @@
     const text = ta.value;
     const images = chat.images;
     const videos = chat.videos.slice();
+    const secrets = chat.secrets.slice();
     const { host, id } = chat;
-    if ((!text.trim() && !images.length && !videos.length) || chat.sending || !chatLive()) return;
+    if ((!text.trim() && !images.length && !videos.length && !secrets.length) || chat.sending || !chatLive()) return;
     if (askShown() && chat.askForm) {
-      if (images.length || videos.length) {
-        toast(`Answer the questions first, then send the ${images.length ? 'images' : 'videos'}`, 'warn');
+      if (images.length || videos.length || secrets.length) {
+        toast(`Answer the questions first, then send the ${images.length ? 'images' : videos.length ? 'files' : 'secrets'}`, 'warn');
         return;
       }
       // In place of answers: the agent gets the text instead.
@@ -3112,9 +3498,11 @@
     C.comp.update();
     let held = false;
     try {
+      // The secrets go first, into their files; the message names them.
+      const said = await shareSecrets(secrets);
       // The daemon holds Enter back if the agent shows a dialog, where
       // Enter picks the highlighted option whatever was typed.
-      const body = { text: withVideos(text, videos), submit: true };
+      const body = { text: withSecrets(withVideos(text, videos), said), submit: true };
       let r;
       if (images.length) {
         body.images = images.map((im) => im.data);
@@ -3130,6 +3518,7 @@
         C.comp.fit();
         chat.images = chat.images.filter((im) => !images.includes(im));
         chat.videos = chat.videos.filter((v) => !videos.includes(v));
+        chat.secrets = chat.secrets.filter((x) => !secrets.includes(x));
         C.comp.paint();
         C.scroll.scrollTop = C.scroll.scrollHeight;
       }
@@ -3152,8 +3541,9 @@
     const ta = C.comp.ta;
     const text = ta.value;
     const videos = chat.videos.slice();
+    const secrets = chat.secrets.slice();
     const { host, id, seq } = chat;
-    if (!text.trim() && !videos.length) return;
+    if (!text.trim() && !videos.length && !secrets.length) return;
     if (chat.images.length) {
       toast('Images cannot be queued: send them now, or remove them', 'warn');
       return;
@@ -3166,12 +3556,14 @@
     chat.queueing = true;
     C.comp.update();
     try {
-      const r = await api('POST', chatAPI('queue'), { add: withVideos(text, videos) });
+      const said = await shareSecrets(secrets);
+      const r = await api('POST', chatAPI('queue'), { add: withSecrets(withVideos(text, videos), said) });
       if (seq === chat.seq || loadDraft(host, id) === text) saveDraft(host, id, '');
       if (seq === chat.seq) {
         ta.value = '';
         C.comp.fit();
         chat.videos = chat.videos.filter((v) => !videos.includes(v));
+        chat.secrets = chat.secrets.filter((x) => !secrets.includes(x));
         C.comp.paint();
       }
       if (r && r.agent) putAgent(host, r.agent);
@@ -3668,10 +4060,11 @@
     return text.trim() ? text.trimEnd() + '\n\n' + lines : lines;
   }
 
-  // renderThumbs shows the images and other files to send in box, each with a
-  // button to remove it (data-image or data-video is its index).
-  function renderThumbs(box, images, videos = []) {
-    box.hidden = !images.length && !videos.length;
+  // renderThumbs shows the images, other files and secrets to send in box,
+  // each with a button to remove it (data-image, data-video or data-secret
+  // is its index).
+  function renderThumbs(box, images, videos = [], secrets = []) {
+    box.hidden = !images.length && !videos.length && !secrets.length;
     const remove = (kind, i, name) => h('button', { type: 'button', class: 'icon-btn', ['data-' + kind]: String(i), 'aria-label': `Remove ${name}` }, icon('x'));
     fill(box, images.map((im, i) => h('div', im.data ? 'att' : 'att wait', im.data ? h('img', { src: im.url, alt: im.name, title: im.name })
       : h('span', { class: 'spin', role: 'img', 'aria-label': `Preparing ${im.name}`, title: `Preparing ${im.name}` }), remove('image', i, im.name))),
@@ -3681,7 +4074,9 @@
         const el = h('div', { class: 'att video', title: v.path || v.name }, h('span', 'nm', (v.kind === 'Video' ? '▶ ' : '▤ ') + v.name), v.statusEl, h('span', 'bar', v.barEl), remove('video', i, v.name));
         paintVideo(v);
         return el;
-      }));
+      }),
+      secrets.map((x, i) => h('div', { class: 'att secret', title: `Secret ${x.name}: the agent gets it as a file, the chat only its name` },
+        icon('key'), h('span', 'nm', x.name), remove('secret', i, 'secret ' + x.name))));
   }
 
   // paintVideo shows how far v's upload (a file other than an image) is.
@@ -3695,6 +4090,169 @@
     v.statusEl.className = 'st' + (v.error ? ' bad' : '');
     v.barEl.style.width = (v.error ? 0 : after ? 100 : pct) + '%';
     v.barEl.parentNode?.classList.toggle('wait', after);
+  }
+
+  // ---------------------------------------------------------------- secrets
+  //
+  // A secret (an API key, a password) the agent needs: it goes to the
+  // agent's machine only, into a file of its own, and the agent is told the
+  // file's path with the message (POST .../secrets, or with a start), so its
+  // chat, transcript and the daemon's records only ever see the name. Until
+  // the message goes, it stays in this page; never in a draft or storage.
+
+  const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+  const SECRET_BYTES = 64 << 10;
+
+  // secretNameOf makes a secret's name of a file's: key.json is KEY_JSON.
+  const secretNameOf = (s) => s.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(?=\d)/, '_').slice(0, 64);
+
+  // shareSecrets shares secrets with the open session and returns what to
+  // tell the agent ('' for none).
+  async function shareSecrets(secrets) {
+    if (!secrets.length) return '';
+    const { host } = chat;
+    const r = await api('POST', chatAPI('secrets'), { add: secrets.map(({ name, value }) => ({ name, value })) });
+    if (r && r.agent) putAgent(host, r.agent);
+    return (r && r.text) || '';
+  }
+
+  // withSecrets is text with what tells the agent about its secrets after it.
+  function withSecrets(text, said) {
+    if (!said) return text;
+    return text.trim() ? text.trimEnd() + '\n\n' + said : said;
+  }
+
+  function openChatSecret() {
+    if (!chatLive()) return;
+    const short = AGENT_NAMES[chat.agent.adapter] || 'The agent';
+    const { host, id } = chat;
+    secretDialog({
+      who: short,
+      where: hostName(host),
+      list: () => chat.secrets,
+      shared: () => (chat.open && chat.host === host && chat.id === id && chat.agent && chat.agent.secrets) || [],
+      remove: async (name) => {
+        const r = await api('POST', chatAPI('secrets'), { remove: [name] });
+        if (r && r.agent) putAgent(host, r.agent);
+      },
+      add: (x) => {
+        if (!chat.open || chat.host !== host || chat.id !== id) return;
+        chat.secrets = chat.secrets.filter((y) => y.name !== x.name).concat(x);
+        C.comp?.paint();
+        if (keyboard()) C.comp?.ta.focus();
+      },
+    });
+  }
+
+  function openLaunchSecret() {
+    if (launch.busy) return;
+    secretDialog({
+      who: AGENT_NAMES[launch.adapter] || 'The agent',
+      where: hostName(launch.host),
+      list: () => launch.secrets,
+      add: (x) => {
+        launch.secrets = launch.secrets.filter((y) => y.name !== x.name).concat(x);
+        renderLaunch();
+        if (keyboard()) N.ta.focus();
+      },
+    });
+  }
+
+  // secretDialog asks for a secret to go with the message or the start:
+  // o.add({name, value}) takes it (one of the same name in o.list() is
+  // replaced), o.who is the agent, o.where its machine. For a session,
+  // o.shared() are the names it has, which o.remove(name) deletes.
+  function secretDialog(o) {
+    let busy = false;
+    const name = h('input', { id: 'sec-name', class: 'input mono', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: 64, placeholder: 'STRIPE_API_KEY', 'aria-describedby': 'sec-name-h' });
+    const value = h('textarea', { id: 'sec-value', class: 'input mono secret-val', rows: 3, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'data-1p-ignore': '', 'data-lpignore': 'true' });
+    const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
+    const say = (text, err) => {
+      status.className = 'dlg-status' + (err ? ' err' : '');
+      status.textContent = text;
+    };
+    const show = h('button', { type: 'button', class: 'btn sm', 'aria-pressed': 'false', onclick: () => {
+      const on = !value.classList.contains('shown');
+      value.classList.toggle('shown', on);
+      show.setAttribute('aria-pressed', String(on));
+      show.textContent = on ? 'Hide' : 'Show';
+    } }, 'Show');
+    const file = h('input', { type: 'file', hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      if (f.size > SECRET_BYTES) return say(`${f.name} is too large for a secret (at most 64 KB).`, true);
+      const text = await f.text();
+      if (text.includes('�')) return say(`${f.name} is not a text file: share it with fleet secret --file on the machine.`, true);
+      value.value = text;
+      if (!name.value.trim()) name.value = secretNameOf(f.name.replace(/^\./, ''));
+      say(`Took ${f.name} (${fmtSize(f.size)}).`);
+    });
+    const fromFile = h('button', { type: 'button', class: 'btn sm', onclick: () => file.click() }, icon('file'), 'From a file');
+    const add = (ev) => {
+      ev?.preventDefault();
+      const n = name.value.trim();
+      const v = value.value;
+      if (!SECRET_NAME.test(n)) {
+        say(n ? 'Use letters, digits and _ in the name, not starting with a digit.' : 'Name the secret.', true);
+        return name.focus();
+      }
+      if (!v) {
+        say('Enter the value.', true);
+        return value.focus();
+      }
+      if (new TextEncoder().encode(v).length > SECRET_BYTES) return say('The value is too long (at most 64 KB).', true);
+      o.add({ name: n, value: v });
+      closeDialog();
+    };
+    name.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        value.focus();
+      }
+    });
+    for (const el of [name, value]) el.addEventListener('input', () => say(''));
+    value.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) add(ev);
+    });
+    const sharedBox = h('div');
+    const paintShared = () => {
+      const names = o.shared ? o.shared() : [];
+      fill(sharedBox, names.length ? h('section', 'sec-shared', h('h3', null, 'Shared with this session'),
+        h('ul', 'sec-list', names.map((n) => h('li', null, icon('key'), h('span', 'mono grow', n),
+          iconBtn('trash', `Delete ${n}`, async (ev) => {
+            if (busy) return;
+            busy = true;
+            ev.currentTarget.disabled = true;
+            try {
+              await o.remove(n);
+              say(`Deleted ${n}.`);
+            } catch (e) {
+              say(`Could not delete ${n}: ${e.message}`, true);
+            }
+            busy = false;
+            paintShared();
+          }))))) : null);
+    };
+    paintShared();
+    const form = h('form', { class: 'sec-form', novalidate: true, onsubmit: add },
+      h('label', 'field', h('span', 'field-l', 'Name'), name,
+        h('span', { class: 'field-hint', id: 'sec-name-h' }, 'Letters, digits and _, like an environment variable. Also the file’s name.')),
+      h('div', 'field', h('div', 'sec-vh', h('label', { class: 'field-l grow', for: 'sec-value' }, 'Value'), show, fromFile), value),
+      status, file);
+    openDialog({
+      id: 'secret',
+      title: 'Share a secret',
+      sub: `${o.who} gets it as a file on ${o.where}, holding just the value, and is told to use it without showing it; the chat only names it. ${o.shared ? 'It goes with your next message' : 'It goes when the session starts'} and is deleted when the session ends.`,
+      body: [sharedBox, form],
+      foot: [h('button', { type: 'button', class: 'btn', onclick: closeDialog }, 'Cancel'), h('button', { type: 'button', class: 'btn primary', onclick: add }, 'Add')],
+      focus: touch() ? null : name,
+      canClose: () => !busy,
+      onClose: () => {
+        value.value = ''; // the secret: gone from the page once the dialog closes
+      },
+    });
   }
 
   // ------------------------------------------------------------------ feeds
@@ -6367,6 +6925,7 @@
     branch: '',
     images: [], // {data, url, name} to send with the prompt; no data yet while read
     videos: [], // uploaded to the machine for the prompt
+    secrets: [], // {name, value} to share with the agent at start (see secretDialog)
   };
 
   const launchAPI = (path) => (launch.host ? `/api/hosts/${encodeURIComponent(launch.host)}/${path}` : '/api/' + path);
@@ -6425,6 +6984,7 @@
   function closeLaunch() {
     launch.images = [];
     launch.videos = dropVideos(launch.videos);
+    launch.secrets = [];
     launch.name = '';
     launch.branch = '';
     if (N.ta) N.ta.value = '';
@@ -6667,7 +7227,10 @@
       : keyboard() ? `What should the agent do? · ${MOD}+Enter starts` : 'What should the agent do?';
     N.attach.disabled = launch.busy || shell;
     N.attach.title = launchImages() || !launch.adapter ? 'Attach images or files (or paste, or drop them)' : `Attach files (${launch.adapter} takes no images at start: they go as files)`;
-    renderThumbs(N.thumbs, launch.images, launch.videos);
+    N.secret.disabled = launch.busy;
+    N.secret.title = shell ? 'Share a secret, such as an API key: a file the shell finds in $FLEET_SECRETS'
+      : `Share a secret, such as an API key: ${AGENT_NAMES[launch.adapter] || 'the agent'} gets it as a file, the chat only its name`;
+    renderThumbs(N.thumbs, launch.images, launch.videos, launch.secrets);
     // what is in the way, or the keys
     const problem = launchImagesProblem();
     let say = '';
@@ -7361,6 +7924,7 @@
     N.thumbs = h('div', 'attach-list');
     N.file = h('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     N.attach = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Attach images or files', onclick: () => N.file.click() }, icon('clip'));
+    N.secret = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Share a secret', onclick: openLaunchSecret }, icon('key'));
     N.agentBtn = h('button', { type: 'button', class: 'cpick agent', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => agentMenu(ev.currentTarget) });
     N.modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchModelMenu(ev.currentTarget) });
     N.effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchEffortMenu(ev.currentTarget) });
@@ -7374,7 +7938,7 @@
     N.prog = sendBar();
     N.recent = h('div', 'recent');
     const form = h('form', { class: 'composer', novalidate: true, onsubmit: (ev) => startSession(ev) },
-      N.ctx, N.prog.el, N.thumbs, N.ta, h('div', 'ctoolbar', N.attach, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.start), N.file);
+      N.ctx, N.prog.el, N.thumbs, N.ta, h('div', 'ctoolbar', N.attach, N.secret, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.start), N.file);
     N.root = h('div', 'view',
       lead || small() ? h('div', 'topbar', lead, h('h1', null, 'New session')) : null,
       h('div', 'newv', h('div', 'newv-in',
@@ -7403,9 +7967,10 @@
       N.file.value = '';
     });
     N.thumbs.addEventListener('click', (ev) => {
-      const b = ev.target.closest('button[data-image], button[data-video]');
+      const b = ev.target.closest('button[data-image], button[data-video], button[data-secret]');
       if (!b || launch.busy) return;
       if (b.dataset.video) dropVideos(launch.videos.splice(Number(b.dataset.video), 1));
+      else if (b.dataset.secret) launch.secrets.splice(Number(b.dataset.secret), 1);
       else launch.images.splice(Number(b.dataset.image), 1);
       renderLaunch();
       if (keyboard()) N.ta.focus();
@@ -7454,6 +8019,7 @@
         isolation: launch.iso || '',
         sandbox: launch.sandbox || '',
         images,
+        secrets: launch.secrets.map(({ name, value }) => ({ name, value })),
       };
       let r;
       if (images.length) {
@@ -9267,7 +9833,9 @@
       meet();
       renderSideList();
       renderPRNav();
+      renderPermNav();
       if (U.view === 'prs') renderPullsSoon();
+      else if (U.view === 'permissions') renderPermsSoon();
       else if (U.view === 'devices') renderDevices();
       else if (U.view === 'new' || (U.view === 'home' && !small())) renderLaunch();
     },

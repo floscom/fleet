@@ -15,9 +15,12 @@ package web
 //	GET  /api/agents/{id}/files       the files it wrote, or those of its folder (see files.go)
 //	GET  /api/agents/{id}/file        one of them, its content
 //	POST /api/agents/{id}/answer      answer the questions it asks
+//	GET  /api/agents/{id}/permissions the tool calls it asks permission for, in full
+//	POST /api/agents/{id}/permit      allow or deny one
 //	POST /api/agents/{id}/model       switch its model and/or effort
 //	POST /api/agents/{id}/note        set or clear the note on it
 //	POST /api/agents/{id}/queue       add a message to its queue, remove one, pause or resume it
+//	POST /api/agents/{id}/secrets     share secrets with it, or delete them (see apiSecrets)
 //	POST /api/agents/{id}/merge       merge a pull request it created
 //	GET  /api/agents/{id}/pull        one of its pull requests in detail (see pulls.go)
 //	POST /api/agents/{id}/git         read, fetch, pull or push its checkout
@@ -37,6 +40,7 @@ import (
 	"time"
 
 	fleetv1 "fleet/gen/fleetv1"
+	"fleet/internal/adapter"
 	"fleet/internal/ask"
 	"fleet/internal/transcript"
 )
@@ -170,6 +174,7 @@ func (s *Server) apiRunAgent(w http.ResponseWriter, r *http.Request) {
 		Model     string   `json:"model"`     // "" for the CLI's default
 		Effort    string   `json:"effort"`    // "" for the CLI's default
 		Images    [][]byte `json:"images"`    // attached to the prompt
+		Secrets   []secret `json:"secrets"`   // shared with it (see apiSecrets)
 	}
 	if !decodeMax(w, r, &req, maxInputBody) {
 		return
@@ -205,7 +210,7 @@ func (s *Server) apiRunAgent(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(req.Name), Branch: strings.TrimSpace(req.Branch),
 		Prompt: req.Prompt, Isolation: iso, Sandbox: sb,
 		Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
-		Images: req.Images,
+		Images: req.Images, Secrets: secretsOf(req.Secrets),
 	})
 	if err != nil {
 		s.writeSourceError(w, err)
@@ -354,6 +359,43 @@ func (s *Server) apiNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]Agent{"agent": agentOf(a)})
+}
+
+// secret is a secret shared with an agent, as the page sends it.
+type secret struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func secretsOf(in []secret) []*fleetv1.Secret {
+	out := make([]*fleetv1.Secret, 0, len(in))
+	for _, s := range in {
+		out = append(out, &fleetv1.Secret{Name: s.Name, Value: []byte(s.Value)})
+	}
+	return out
+}
+
+// apiSecrets shares secrets with a live agent or deletes them: {"add":
+// [{"name", "value"}], "remove": [name]}. It answers {"agent": Agent,
+// "text": what to tell the agent about the secrets added}, which the page
+// sends with the message they go with. The values go to the agent's
+// machine only, into files of their own (fleetv1.EditSecretsRequest).
+func (s *Server) apiSecrets(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Add    []secret `json:"add"`
+		Remove []string `json:"remove"`
+	}
+	if !decodeMax(w, r, &req, maxInputBody) {
+		return
+	}
+	resp, err := s.opts.Source.EditSecrets(&fleetv1.EditSecretsRequest{
+		Agent: r.PathValue("id"), Add: secretsOf(req.Add), Remove: req.Remove,
+	})
+	if err != nil {
+		s.writeSourceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agent": agentOf(resp.GetAgent()), "text": resp.GetText()})
 }
 
 // apiQueue edits an agent's queue: {"add": text} queues a message,
@@ -594,6 +636,56 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.opts.Source.Answer(r.PathValue("id"), req.Ask, req.Answer); err != nil {
+		s.writeSourceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiPermissions serves the permission requests of an agent in full
+// (Agent.Permissions has them in short):
+//
+//	{"permissions": [{"id": "…", "tool": "Bash", "body": "npm test", …}]}
+func (s *Server) apiPermissions(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	for _, a := range s.opts.Source.Agents() {
+		if a.GetId() != id {
+			continue
+		}
+		out := make([]Permission, 0, len(a.Permissions))
+		for _, p := range a.Permissions {
+			out = append(out, permissionOf(p))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"permissions": out})
+		return
+	}
+	writeError(w, http.StatusNotFound, "no agent "+strconv.Quote(id))
+}
+
+// apiPermit allows or denies a tool call the agent asks permission for
+// (Agent.Permissions):
+//
+//	{"permission": "<id>", "allow": true, "always": false}
+//	{"permission": "<id>", "allow": false, "message": "use pnpm instead"}
+//
+// Always also allows what the request lists in always from now on; a
+// denial's message tells the agent why.
+func (s *Server) apiPermit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Permission string `json:"permission"`
+		Allow      bool   `json:"allow"`
+		Always     bool   `json:"always"`
+		Message    string `json:"message"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Permission == "" {
+		writeError(w, http.StatusBadRequest, "permission is required")
+		return
+	}
+	d := adapter.Decision{Allow: req.Allow, Always: req.Always, Message: req.Message}
+	if err := s.opts.Source.Permit(r.PathValue("id"), req.Permission, d); err != nil {
 		s.writeSourceError(w, err)
 		return
 	}

@@ -35,6 +35,9 @@ machines on the same LAN start, watch, stop and type into them.
   any repo.
 - **Docker sandboxing** — run agents in a container that only sees their
   own checkout, with your CLI logins shared in if you choose.
+- **Secrets as files** — hand an agent an API key or a credentials file
+  from the dashboard or `fleet secret`: it gets a file on its machine and
+  the path, its chat only the name; the file is deleted when it ends.
 - **GitHub integration** — start a project straight from one of your
   GitHub repositories (cloned with the machine's `gh` into its work
   folder), and list and merge the pull requests agents open, from the CLI
@@ -188,7 +191,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet roots clone <owner/repo\|url> [path] [--trust] [--adapters a,b]` | Clone a GitHub repository with the machine's `gh` into its work folder (or `path`) and add it as a root, ready to start agents in. A folder that already is a clone of it is reused. |
 | `fleet browse [root[/path]] [-a]` | List folders inside a root, marking git repos and running agents. |
 | `fleet adapters` | Adapters, whether their CLI is installed, version and features, and the models and efforts `fleet run --model/--effort` take. |
-| `fleet run <adapter> [path] [flags] [-- agent args]` | Start an agent. `path` is `root:rel/path`, an absolute path, or (local only) a relative path; default `.`. Flags: `--name`, `--pinned`, `--worktree`, `--branch`, `--prompt`, `--model`, `--effort`, `--attach`, `--clone <repo>` (instead of a path), `--docker` / `--sandbox docker\|none`. |
+| `fleet run <adapter> [path] [flags] [-- agent args]` | Start an agent. `path` is `root:rel/path`, an absolute path, or (local only) a relative path; default `.`. Flags: `--name`, `--pinned`, `--worktree`, `--branch`, `--prompt`, `--model`, `--effort`, `--attach`, `--clone <repo>` (instead of a path), `--docker` / `--sandbox docker\|none`, `--secret NAME[=FILE]` (repeatable; see [Secrets](#secrets)). |
 | `fleet ls [-a] [--json]` | List agents (`-a` includes exited and failed ones). |
 | `fleet attach <agent> [-r]` | Attach to an agent's terminal. Detach with Ctrl-\\. |
 | `fleet send <agent> [text...] [--image FILE]... [--no-enter]` | Type text into an agent's terminal and press Enter; `--image` attaches image files first. |
@@ -199,6 +202,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
+| `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
 | `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Not from Docker-sandboxed agents yet. |
 | `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`), `add` installs it on this machine and `rm` turns it off there. |
@@ -745,11 +749,23 @@ Once a session is open:
   finishes a turn with no subagent or workflow left running, even with
   the dashboard closed. × removes one; *Stop* pauses the queue, *Resume*
   continues. Images can't be queued. CLI: `fleet queue add <agent> <text>`.
-- **Terminal** — permission prompts, trust dialogs and menus aren't part
-  of the transcript, so a card above the message box shows the terminal's
-  tail with answer keys (Esc, arrows, Tab, Enter, 1-6, Ctrl-C) whenever one
-  is up; the panel's *Terminal* tab shows the whole screen. `fleet attach`
-  still works for the full thing.
+- **Permissions** — when Claude asks to run a command, change a file,
+  fetch a page or use an MCP tool, a card above the message box shows
+  what it wants (the command, the change as a diff, the address) with
+  **Allow**, **Always allow** (only when Claude offers it; the card lists
+  what it also allows from now on, e.g. "Bash commands that start with
+  “npm test”, in this project") and **Deny…** (with an optional word for
+  the agent on what to do instead). *Permissions* in the sidebar (on
+  phones: the link in the *Needs you* card) lists every request from
+  every session on every machine, the oldest first, followed by the
+  sessions that wait for you some other way. The terminal's own dialog
+  stays up meanwhile: whichever answers first wins. Codex and Gemini
+  permission prompts are answered with the terminal keys below.
+- **Terminal** — trust dialogs, menus and the permission prompts fleet
+  can't answer itself aren't part of the transcript, so a card above the
+  message box shows the terminal's tail with answer keys (Esc, arrows,
+  Tab, Enter, 1-6, Ctrl-C) whenever one is up; the panel's *Terminal* tab
+  shows the whole screen. `fleet attach` still works for the full thing.
 - **Pull requests** — when an agent opens one (`gh pr create`), a chip
   (*#12 open*) appears on its row and header, a notification fires, and
   the git button lists state, checks, review, size and **Merge** (pick
@@ -771,6 +787,11 @@ Once a session is open:
   rebase or merge) and *Push* (force-with-lease if it diverged). Runs on
   the daemon host with that user's git credentials. CLI: `fleet git
   <agent> [fetch|pull|push]`.
+- **Secrets** — the key button beside the paperclip shares a secret (an
+  API key, a password, a credentials file via *From a file*) with the
+  next message or the start, as a chip like an attachment. See
+  [Secrets](#secrets); the dialog also lists the session's secrets and
+  deletes them.
 - **Notes** — leave a note on a session (e.g. "customer is testing the
   preview, keep it open") from its row or header; survives archiving and
   restarts. CLI: `fleet note <agent> [text]`.
@@ -785,6 +806,51 @@ Once a session is open:
 fleet only ever reads transcripts inside the CLI's own transcript folder
 (or, for sandboxed agents, inside the sandbox home), so an agent can't
 point the dashboard at other files on the server.
+
+### Secrets
+
+Some work needs a secret: an API token to deploy with, a database
+password, a cloud credentials file. Pasting it into the chat would put it
+in the transcript, the model's context and the CLI's history. Share it
+instead:
+
+```
+$ fleet secret claude-api-1 CF_API_TOKEN          # asks for the value, not shown
+shared CF_API_TOKEN with claude-api-1: /home/you/.fleet/agents/a1b2c3/secrets/CF_API_TOKEN
+claude-api-1 is told once it is done with its turn
+$ fleet secret claude-api-1 GCP_KEY --file key.json
+$ fleet run claude code:infra --secret CF_API_TOKEN --prompt "deploy the worker"
+```
+
+or with the key button in a session's message box (or the New session
+box): name it like an environment variable, paste or type the value (or
+take it *From a file*), *Add*, and send it alone or with your message.
+
+The daemon writes each secret to a file of its own on the agent's
+machine, holding just the value (`$FLEET_SECRETS/<NAME>`, mode 0600, in
+the agent's state dir; for a sandboxed agent mounted read-only into its
+container). The agent gets the path in the message, with the request to
+use the file where a command needs it (`export CF_API_TOKEN="$(cat …)"`)
+without printing it, committing it or repeating it in the chat:
+
+```
+Secret CF_API_TOKEN: /home/you/.fleet/agents/a1b2c3/secrets/CF_API_TOKEN
+(Shared secrets: each file holds just the value. Use it where a command needs it, ...)
+```
+
+The chat, transcript, `agents.json`, logs and events only see the name
+(`fleet secret <agent>` lists them). Sharing a name again replaces its
+value; `fleet secret <agent> NAME -d` or the dialog's trash button deletes
+one. When the agent ends (archive, `fleet kill`, or it exits) its secrets
+are deleted. Names are letters, digits and `_`; values up to 64 KB, 50 per
+agent.
+
+Keep in mind: the agent can read the file, and what it reads lands in its
+context, so the request not to print it is the agent's to follow. Outside
+a sandbox the file is readable by anything running as the daemon's user,
+like the rest of `~/.fleet`. And from the dashboard the value crosses the
+network like every admin request: plain HTTP (see
+[Security model](#security-model)).
 
 ## Several machines, one dashboard
 
@@ -1075,6 +1141,12 @@ Honest limits:
   rejoining every machine (delete `~/.fleet/fleet-key`, `fleet web`,
   `fleet start --join` on the others). Inter-daemon requests are signed
   but also plain HTTP.
+- **Secrets shared with agents cross the dashboard's plain HTTP** like
+  everything else an unlocked browser sends, and between machines the
+  signed but unencrypted inter-daemon requests. Share them over a trusted
+  network or Tailscale/WireGuard, or with `fleet secret` on the machine
+  itself (or over a paired connection, which is TLS). On disk they are
+  0600 files, deleted when the agent ends.
 - **The device key is the credential.** Whoever copies
   `~/.fleet/identity/device.key` (or an app's key) has that device's
   access until it's revoked.

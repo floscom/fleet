@@ -1918,6 +1918,25 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .att.video .bar { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .att.video .bar span { display: block; height: 100%; background: var(--accent); }
 .att.video .bar.wait span, .send-prog .bar.wait span { animation: pulse 1.2s ease-in-out infinite; }
+/* Attachments: a secret, shared as a file with the message (no value shown). */
+.att.secret { width: auto; max-width: 220px; height: 34px; display: flex; align-items: center; gap: 6px; padding: 0 32px 0 10px; border-radius: 999px; }
+.att.secret .i { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.att.secret .nm { font: 12px var(--mono); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att.secret .icon-btn { top: 6px; }
+/* The key button shows when the session has secrets. */
+.cpick.has .i { color: var(--accent); }
+/* The secret dialog: the value hidden until Show, the secrets shared. */
+.secret-val { min-height: 76px; word-break: break-all; }
+@supports (-webkit-text-security: disc) { .secret-val:not(.shown) { -webkit-text-security: disc; } }
+.sec-form { display: flex; flex-direction: column; gap: 14px; }
+.sec-vh { display: flex; align-items: center; gap: 6px; }
+.sec-vh .grow, .sec-list .grow { flex: 1; min-width: 0; }
+.sec-shared h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--fg-2); }
+.sec-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); }
+.sec-list li { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; font-size: 13px; }
+.sec-list li + li { border-top: 1px solid var(--line); }
+.sec-list .i { width: 14px; height: 14px; color: var(--fg-3); flex: none; }
+.sec-list .mono { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* An image still being read or scaled down. */
 .att.wait { display: grid; place-items: center; color: var(--fg-3); }
 .att.wait .spin { width: 18px; height: 18px; border-width: 2px; }
@@ -2363,4 +2382,72 @@ html, body { overscroll-behavior: none; }
   .prv-more-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .prv-head-acts .prv-del { flex-basis: 100%; order: -1; min-height: 32px; }
   .select.prv-repo { flex: 1; max-width: none; height: 40px; }
+}
+
+/* ------------------------------------------------------ permissions */
+
+/* The count on the Permissions link: amber while something waits. On
+   phones the "Needs you" card links there instead. */
+.nav-n.wait { color: var(--amber); }
+.attn-h .grow { flex: 1; min-width: 0; }
+.attn-link {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 40px; margin: -10px -6px -10px 0; padding: 0 6px 0 10px;
+  border-radius: var(--r-md);
+  color: var(--amber); font-weight: 650;
+}
+.attn-link .i { width: 15px; height: 15px; }
+.attn-n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--amber); color: light-dark(#ffffff, #18191a); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* A tool call a session waits to be allowed to make: what it asks, the
+   session (in the list), what it runs or changes, and the answers. In the
+   chat it sits above the message box, under an amber bar like the
+   terminal's dialog card. */
+.perm-list { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.perm { border: 1px solid var(--amber-line); border-radius: var(--r-lg); overflow: hidden; }
+.perm.listed { background: var(--bg); }
+.perm.in-chat { background: var(--bg-composer); box-shadow: var(--shadow-composer); animation: rise 0.2s var(--ease); }
+.perm-in { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; }
+.perm.in-chat .perm-in { max-height: 52svh; overflow-y: auto; overscroll-behavior: contain; }
+.perm-h { display: flex; align-items: flex-start; gap: 10px; }
+.perm-ic { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); }
+.perm-ic .i { width: 16px; height: 16px; }
+.perm-ht { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.perm-what { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.perm-tag { font-size: 11px; font-weight: 650; line-height: 16px; padding: 1px 7px; border-radius: 999px; background: var(--bg-surface); color: var(--fg-2); }
+.perm-target { font: 12px/16px var(--mono); color: var(--fg-2); overflow-wrap: anywhere; }
+.perm-time { flex: none; padding-top: 4px; font-size: 12px; line-height: 20px; color: var(--fg-3); white-space: nowrap; }
+.perm-who { margin-top: -4px; }
+.perm-desc { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; }
+.perm-body {
+  margin: 0; max-height: 300px; overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--bg-sunk);
+  font: 12px/1.55 var(--mono); color: var(--fg);
+  white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+.perm-body.diff { padding: 4px 0; }
+.perm.in-chat .perm-body { max-height: min(220px, 26svh); }
+.perm-always { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; line-height: 1.45; color: var(--fg-3); }
+.perm-always strong { font-weight: 600; color: var(--fg-2); }
+.perm-always ul { margin: 0; padding-left: 18px; }
+.perm-rule { color: var(--fg-2); overflow-wrap: anywhere; }
+.perm-acts { display: flex; flex-direction: column; gap: 8px; }
+.perm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.perm-btns .btn .i { width: 14px; height: 14px; }
+.perm-btns .btn .spin { width: 12px; height: 12px; }
+.perm-note { width: 100%; height: auto; min-height: 64px; padding: 8px 10px; resize: vertical; font-size: 13.5px; line-height: 1.45; }
+.perm-wait { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: var(--fg-3); }
+
+/* Sessions that wait for you another way: a question, a terminal dialog. */
+.perm-other { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line-soft); }
+li:first-child > .perm-other { border-top: 0; }
+@media (hover: hover) { .perm-other:hover { background: var(--bg-hover); } }
+
+@media (max-width: 639px) {
+  .perm-in { padding: 12px; }
+  .perm-btns .btn { flex: 1 1 auto; height: 40px; font-size: 14px; }
+  .perm-note { font-size: 16px; }
+  .perm-other { padding: 12px; }
 }

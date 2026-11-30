@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -88,6 +90,12 @@ type agentRec struct {
 	Git *fleetv1.GitStatus `json:"git,omitempty"`
 	// Note is what the user noted on the agent (note.go).
 	Note string `json:"note,omitempty"`
+	// Secrets are the names of the secrets shared with the agent, sorted;
+	// their values are only in its secrets dir (secrets.go).
+	Secrets []string `json:"secrets,omitempty"`
+	// permits are the hooks waiting for decisions on the agent's
+	// permission dialogs (permits.go), in the order they came.
+	permits []*pendingAsk
 	// Title is the conversation's title (titles.go): the CLI's own, or
 	// made from the first message (TitleFromPrompt). TitleScan is the
 	// transcript whose start was read for it.
@@ -175,6 +183,8 @@ func (a *agentRec) proto() *fleetv1.Agent {
 		Queue:           queueProto(a.Queue),
 		QueuePaused:     a.QueuePaused,
 		Task:            a.Task.proto(),
+		Secrets:         slices.Clone(a.Secrets),
+		Permissions:     a.permissionsProto(),
 	}
 }
 
@@ -194,11 +204,14 @@ func (a *agentRec) sandbox() fleetv1.Sandbox {
 	return sandboxNone
 }
 
-// finish moves a live agent to a final state.
+// finish moves a live agent to a final state, deleting its secrets.
 func (a *agentRec) finish(state fleetv1.AgentState, detail string, exit *int) {
 	a.State, a.StateDetail, a.attached = state, detail, 0
 	if exit != nil {
 		a.HasExitCode, a.ExitCode = true, int32(*exit)
+	}
+	if err := a.clearSecrets(); err != nil {
+		slog.Warn("deleting an ended agent's secrets failed", "agent", a.ID, "err", err)
 	}
 }
 

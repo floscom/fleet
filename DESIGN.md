@@ -38,10 +38,15 @@ component), `theme.js` (applies the theme before the first paint) and
   CLI's logo; its state is a badge on the avatar, like presence in a
   messenger. Notes are sticky notes on the row and pinned in the chat.
 - Views: Sessions (sidebar) · Chat · New session · Pull requests ·
-  Devices · Settings. Pull requests sorts what the sessions opened by what
-  each needs (ready to merge, needs a look, waiting) so merging is a scan
-  and a tap; a link under New session (an icon with the count on phones)
-  leads there.
+  Permissions · Devices · Settings. Pull requests sorts what the sessions
+  opened by what each needs (ready to merge, needs a look, waiting) so
+  merging is a scan and a tap; a link under New session (an icon with the
+  count on phones) leads there. Permissions lists the tool calls sessions
+  wait to be allowed to make, oldest first, each answered in place
+  (Allow, Always allow, Deny with a note); a link under Pull requests
+  leads there, on phones a link in the amber "Needs you" card (the phone
+  header has no room for another icon). The same card sits above the
+  message box of the session that asks.
   Devices holds machines (health, plan usage, folders) and paired apps;
   everywhere else a machine is a dot with its name.
 
@@ -75,7 +80,8 @@ component), `theme.js` (applies the theme before the first paint) and
 - Workflow: a live run card in the chat; the full run (phases, agents,
   their read-only chats, result) in the inspector.
 - States: loading, empty, read-only (locked), ended session, usage limit,
-  needs input (question form or terminal keys), working, interrupted.
+  needs input (question form, permission card or terminal keys), working,
+  interrupted.
 
 ## Responsive and accessible behavior
 

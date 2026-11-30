@@ -185,6 +185,11 @@ func (s *webSource) EditQueue(req *fleetv1.EditQueueRequest) (*fleetv1.Agent, er
 	return a, webError(err)
 }
 
+func (s *webSource) EditSecrets(req *fleetv1.EditSecretsRequest) (*fleetv1.EditSecretsResponse, error) {
+	r, err := s.d.agents.editSecrets(req)
+	return r, webError(err)
+}
+
 func (s *webSource) MergePull(ctx context.Context, req *fleetv1.MergePullRequestRequest) (*fleetv1.PullRequest, error) {
 	p, err := s.d.agents.mergePull(ctx, req)
 	return p, webError(err)
@@ -265,6 +270,10 @@ func (s *webSource) imager(a *fleetv1.Agent) func([]byte, int) (string, []byte, 
 
 func (s *webSource) Answer(agent, id string, a ask.Answer) error {
 	return webError(s.d.agents.answer(agent, id, a))
+}
+
+func (s *webSource) Permit(agent, id string, d adapter.Decision) error {
+	return webError(s.d.agents.permit(agent, id, d))
 }
 
 func (s *webSource) Workflows(agent string) (*fleetv1.Agent, []workflow.Run, error) {

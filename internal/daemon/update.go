@@ -230,7 +230,7 @@ func (m *manager) busyReason() string {
 	asks := len(m.asks)
 	m.mu.Unlock()
 	if asks > 0 {
-		return "a question waits for its answer"
+		return "a question or permission waits for its answer"
 	}
 	d := m.d
 	d.connsMu.Lock()

@@ -52,12 +52,12 @@ var (
 
 // promptTitle makes a title of a message: its first line that says
 // something, without image placeholders, cut after its first sentence or
-// at a word near titleMax runes. A slash command or upload paths alone make
-// none ("").
+// at a word near titleMax runes. A slash command, or upload paths and
+// shared secrets alone, make none ("").
 func promptTitle(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(spaceRun.ReplaceAllString(imageRef.ReplaceAllString(line, ""), " "))
-		if line == "" || strings.HasPrefix(line, "Video: ") || strings.HasPrefix(line, "PDF: ") || strings.HasPrefix(line, "File: ") {
+		if line == "" || strings.HasPrefix(line, "Video: ") || strings.HasPrefix(line, "PDF: ") || strings.HasPrefix(line, "File: ") || isSecretLine(line) {
 			continue
 		}
 		if strings.HasPrefix(line, "/") {

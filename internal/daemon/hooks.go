@@ -40,18 +40,34 @@ func (m *manager) hook(ctx context.Context, ev *fleetv1.HookEvent) ([]byte, erro
 		return nil, nil
 	}
 	var qs []ask.Question
+	var perm *fleetv1.PermissionRequest
 	asker, _ := ad.(adapter.Asker)
-	if ev.GetWait() && asker != nil && upd.State == stateNeedsInput {
-		qs, _ = asker.Questions(hev)
+	permitter, _ := ad.(adapter.Permitter)
+	if ev.GetWait() && upd.State == stateNeedsInput {
+		if asker != nil {
+			qs, _ = asker.Questions(hev)
+		}
+		if len(qs) == 0 && permitter != nil {
+			perm, _ = permitter.Permission(hev)
+		}
 	}
 
-	// The question is recorded with the state change, under the same lock:
-	// whoever sees the agent's dialog sees its question too.
+	// The question or permission is recorded with the state change, under
+	// the same lock: whoever sees the agent's dialog sees it too.
 	m.mu.Lock()
-	m.applyHookLocked(a, ad, upd)
 	var p *pendingAsk
-	if len(qs) > 0 && a.live() {
-		p = m.addAskLocked(a, upd.Subagent, upd.Call, qs, hev, asker)
+	if a.live() {
+		switch {
+		case len(qs) > 0:
+			p = m.addAskLocked(a, upd.Subagent, upd.Call, qs, hev, asker)
+		case perm != nil:
+			p = m.addPermitLocked(a, upd.Subagent, upd.Call, perm, hev, permitter)
+		}
+	}
+	if !m.applyHookLocked(a, ad, upd) && p != nil && p.perm != nil {
+		// A dialog behind another: the agent's state is the same, its
+		// requests are not.
+		m.changedLocked(a)
 	}
 	m.mu.Unlock()
 	if p == nil {
@@ -60,10 +76,11 @@ func (m *manager) hook(ctx context.Context, ev *fleetv1.HookEvent) ([]byte, erro
 	return m.awaitAnswer(ctx, p), nil
 }
 
-// applyHookLocked applies a hook's state update to a live agent.
-func (m *manager) applyHookLocked(a *agentRec, ad adapter.Adapter, upd adapter.StateUpdate) {
+// applyHookLocked applies a hook's state update to a live agent, and
+// reports whether it told subscribers of a change.
+func (m *manager) applyHookLocked(a *agentRec, ad adapter.Adapter, upd adapter.StateUpdate) bool {
 	if !a.live() {
-		return
+		return false
 	}
 	changed := false
 	if upd.SessionID != "" && upd.SessionID != a.SessionID {
@@ -90,6 +107,7 @@ func (m *manager) applyHookLocked(a *agentRec, ad adapter.Adapter, upd adapter.S
 	case saved:
 		m.saveLocked()
 	}
+	return changed
 }
 
 // aside tracks work the agent does between turns (adapter.StateUpdate

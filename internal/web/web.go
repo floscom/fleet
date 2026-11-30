@@ -39,6 +39,7 @@ import (
 	"github.com/coder/websocket"
 
 	fleetv1 "fleet/gen/fleetv1"
+	"fleet/internal/adapter"
 	"fleet/internal/ask"
 	"fleet/internal/config"
 	"fleet/internal/discovery"
@@ -149,6 +150,9 @@ type Source interface {
 	SwitchModel(ctx context.Context, agent, model, effort string) (*Model, error)
 	// Answer answers the questions id the agent waits on (Chat.Asks).
 	Answer(agent, id string, a ask.Answer) error
+	// Permit allows or denies the permission request id of an agent
+	// (Agent.Permissions).
+	Permit(agent, id string, d adapter.Decision) error
 	// SetAutoResume switches resuming a live agent after a usage limit
 	// (auto non-nil) and/or resumes it now, and returns it.
 	SetAutoResume(ctx context.Context, agent string, auto *bool, now bool) (*fleetv1.Agent, error)
@@ -158,6 +162,9 @@ type Source interface {
 	// pauses or resumes the queue, and returns the agent
 	// (fleetv1.EditQueueRequest).
 	EditQueue(req *fleetv1.EditQueueRequest) (*fleetv1.Agent, error)
+	// EditSecrets shares secrets with a live agent or deletes them
+	// (fleetv1.EditSecretsRequest).
+	EditSecrets(req *fleetv1.EditSecretsRequest) (*fleetv1.EditSecretsResponse, error)
 	// MergePull merges a pull request an agent created and returns it
 	// after (fleetv1.MergePullRequestRequest).
 	MergePull(ctx context.Context, req *fleetv1.MergePullRequestRequest) (*fleetv1.PullRequest, error)
@@ -498,8 +505,46 @@ type Agent struct {
 	// it (after Stop).
 	Queue       []QueuedMessage `json:"queue"`
 	QueuePaused bool            `json:"queuePaused"`
+	// Secrets are the names of the secrets shared with it, sorted.
+	Secrets []string `json:"secrets"`
+	// Permissions are the tool calls it waits to be allowed to make, in
+	// the order its CLI asks, in short: viewing needs no token, and what a
+	// call writes may be secret. GET .../permissions has them in full,
+	// POST .../permit answers them.
+	Permissions []Permission `json:"permissions"`
 	// Task is the tracker ticket it was started for, nil if none.
 	Task *AgentTask `json:"task,omitempty"`
+}
+
+// Permission is a tool call an agent waits to be allowed to make
+// (fleetv1.PermissionRequest). In Agent it has only its id, tool,
+// summary, subagent and time (the summary is the agent's state detail
+// meanwhile); permissionOf fills in the rest.
+type Permission struct {
+	ID       string `json:"id"`
+	Tool     string `json:"tool"`
+	Summary  string `json:"summary"`
+	Subagent string `json:"subagent,omitempty"`
+	// AskedAtMs is when the agent asked.
+	AskedAtMs int64 `json:"askedAtMs"`
+	// Target is the file, folder or address the call is about.
+	Target string `json:"target,omitempty"`
+	// Body is what the call does; BodyKind ("command", "diff", "json",
+	// "text") says how to show it.
+	Body        string `json:"body,omitempty"`
+	BodyKind    string `json:"bodyKind,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Always lists what allowing it always also allows from now on; none
+	// when that is no choice.
+	Always []string `json:"always,omitempty"`
+}
+
+// permissionOf is p in full.
+func permissionOf(p *fleetv1.PermissionRequest) Permission {
+	return Permission{
+		ID: p.Id, Tool: p.Tool, Summary: p.Summary, Subagent: p.Subagent, AskedAtMs: p.AskedAtMs,
+		Target: p.Target, Body: p.Body, BodyKind: p.BodyKind, Description: p.Description, Always: p.Always,
+	}
 }
 
 // AgentTask is the ticket of a task tracker an agent works
@@ -666,6 +711,11 @@ func agentOf(a *fleetv1.Agent) Agent {
 		Title:           a.Title,
 		Queue:           make([]QueuedMessage, 0, len(a.Queue)),
 		QueuePaused:     a.QueuePaused,
+		Secrets:         nonNil(a.Secrets),
+		Permissions:     make([]Permission, 0, len(a.Permissions)),
+	}
+	for _, p := range a.Permissions {
+		out.Permissions = append(out.Permissions, Permission{ID: p.Id, Tool: p.Tool, Summary: p.Summary, Subagent: p.Subagent, AskedAtMs: p.AskedAtMs})
 	}
 	for _, q := range a.Queue {
 		out.Queue = append(out.Queue, QueuedMessage{ID: q.Id, Text: q.Text, AddedAtMs: q.AddedAtMs, From: q.From, Reply: q.Reply})

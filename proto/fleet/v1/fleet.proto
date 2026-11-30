@@ -78,6 +78,7 @@ message ClientMessage {
     SetNoteRequest set_note = 39;
     InterruptAgentRequest interrupt_agent = 44;
     EditQueueRequest edit_queue = 45;
+    EditSecretsRequest edit_secrets = 49;
 
     // Messages between agents (fleet msg)
     SendMessageRequest send_message = 46;
@@ -144,6 +145,7 @@ message ServerMessage {
     SetNoteResponse set_note = 39;
     InterruptAgentResponse interrupt_agent = 44;
     EditQueueResponse edit_queue = 45;
+    EditSecretsResponse edit_secrets = 49;
     SendMessageResponse send_message = 46;
     WaitMessageResponse wait_message = 47;
     ListMessagesResponse list_messages = 48;
@@ -663,6 +665,45 @@ message Agent {
   bool queue_paused = 27;
   // The ticket the agent was started for, unset if none.
   AgentTask task = 28;
+  // The names of the secrets shared with the agent, sorted; their values
+  // never leave its machine. See EditSecretsRequest.
+  repeated string secrets = 29;
+  // The tool calls the live agent waits to be allowed to make, in the
+  // order its CLI shows their dialogs; empty if none. Only adapters whose
+  // hooks can answer a permission dialog report them.
+  repeated PermissionRequest permissions = 30;
+}
+
+// A tool call an agent waits to be allowed to make: its CLI shows a
+// permission dialog in the terminal, and the dashboard can answer it in
+// its place (whichever answers first wins).
+message PermissionRequest {
+  // Names it for the answer.
+  string id = 1;
+  // The tool: "Bash", "Edit", "WebFetch", "mcp__github__create_issue", ...
+  string tool = 2;
+  // One line on the call, e.g. "Bash: npm test" (the agent's state detail
+  // while the dialog shows).
+  string summary = 3;
+  // The file, folder or web address the call is about, empty if none.
+  string target = 4;
+  // What the call does, cut to a few KB: the command it runs, the change
+  // it makes to a file, the plan it wants approved, its arguments.
+  string body = 5;
+  // How to show body: "command", "diff" (lines start with "-", "+" or
+  // " "), "json" or "text".
+  string body_kind = 6;
+  // What the agent says the call is for (a command's description), empty
+  // if it says nothing.
+  string description = 7;
+  // What "always allow" would also allow from now on, one line each in
+  // plain words ("Bash commands that start with “npm test”, in this
+  // project (.claude/settings.local.json)");
+  // empty when the CLI offers no such choice.
+  repeated string always = 8;
+  // The subagent that asks, empty for the agent itself.
+  string subagent = 9;
+  int64 asked_at_ms = 10;
 }
 
 // The tickets of a task tracker an agent works ([[tasks]] in
@@ -1048,6 +1089,11 @@ message RunAgentRequest {
   // to the initial prompt, which they need; for adapters with
   // initial_images. The request must still fit a frame.
   repeated bytes images = 16;
+  // Optional secrets to share with the agent before it starts (see
+  // EditSecretsRequest). The lines naming their files (EditSecretsResponse
+  // .text) are added to the prompt, or to the system prompt when there is
+  // no prompt.
+  repeated Secret secrets = 17;
 }
 message RunAgentResponse {
   Agent agent = 1;
@@ -1159,6 +1205,42 @@ message EditQueueRequest {
 }
 message EditQueueResponse {
   Agent agent = 1;
+}
+
+// A secret the user shares with an agent, such as an API key.
+message Secret {
+  // Named like an environment variable: a letter or _, then letters,
+  // digits and _; at most 64 characters. Also the name of its file.
+  string name = 1;
+  // At most 64 KiB, kept exactly as given; not empty.
+  bytes value = 2;
+}
+
+// Shares secrets with an agent, or deletes them. The daemon writes each
+// secret to a file of its own, holding just the value: <secrets dir>/<name>,
+// mode 0600, where the secrets dir is "secrets" in the agent's state dir
+// (FLEET_SECRETS in its session, and visible in its sandbox). Values are
+// never put into the agent's conversation, the Agent, agents.json or a log;
+// only the names are kept (Agent.secrets). The daemon deletes an agent's
+// secrets when the agent ends, and with the agent's state dir.
+message EditSecretsRequest {
+  // Agent id or name.
+  string agent = 1;
+  // Secrets to share, replacing any of the same name; the agent must be
+  // live. At most 50 secrets per agent.
+  repeated Secret add = 2;
+  // Names of secrets to delete; unknown names are ignored. Runs before add.
+  repeated string remove = 3;
+}
+message EditSecretsResponse {
+  Agent agent = 1;
+  // What to tell the agent about the secrets added, for a message to it:
+  // a line "Secret <name>: <file>" for each, then a line on using them
+  // without revealing them. Empty when none were added. The request does
+  // not send it: the client sends or queues it, alone or with a message.
+  string text = 2;
+  // The files of the secrets added, in their order.
+  repeated string paths = 3;
 }
 
 // ---------------------------------------------------------------------------

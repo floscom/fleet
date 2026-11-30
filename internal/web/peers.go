@@ -228,9 +228,9 @@ func forwardable(method, rest string) bool {
 		case "session", "fs", "adapters", "usage", "host", "update", "roots", "repos", "agents", "workflows":
 			return true
 		}
-		return agentRoute(rest, "chat", "screen", "workflows", "image", "media", "files", "file", "dir", "pull") || workflowChatRoute(rest, "chat", "image")
+		return agentRoute(rest, "chat", "screen", "permissions", "workflows", "image", "media", "files", "file", "dir", "pull") || workflowChatRoute(rest, "chat", "image")
 	case http.MethodPost:
-		return rest == "fs" || rest == "roots" || rest == "repos/clone" || rest == "agents" || rest == "uploads" || rest == "update" || rest == "pulls/refresh" || agentRoute(rest, "input", "interrupt", "answer", "model", "note", "queue", "stop", "merge", "git", "send", "resume")
+		return rest == "fs" || rest == "roots" || rest == "repos/clone" || rest == "agents" || rest == "uploads" || rest == "update" || rest == "pulls/refresh" || agentRoute(rest, "input", "interrupt", "answer", "permit", "model", "note", "queue", "secrets", "stop", "merge", "git", "send", "resume")
 	case http.MethodPut, http.MethodDelete:
 		if method == http.MethodPut && rest == "workdir" {
 			return true

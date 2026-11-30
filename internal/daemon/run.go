@@ -163,6 +163,12 @@ func (m *manager) runWith(ctx context.Context, req *fleetv1.RunAgentRequest, x l
 	if err := checkModel(ad, req.GetModel(), req.GetEffort()); err != nil {
 		return nil, err
 	}
+	if err := checkSecrets(req.GetSecrets()); err != nil {
+		return nil, err
+	}
+	if len(req.GetSecrets()) > maxSecrets {
+		return nil, errf(codeInvalid, "at most %d secrets per agent", maxSecrets)
+	}
 	if len(req.GetImages()) > 0 {
 		if !ad.Capabilities().InitialImages {
 			return nil, errf(codeInvalid, "%s takes no images at start", ad.DisplayName())
@@ -199,6 +205,7 @@ func (m *manager) runWith(ctx context.Context, req *fleetv1.RunAgentRequest, x l
 		Sandbox: sb, CloneURL: cloneURL,
 		Model: req.GetModel(), Effort: req.GetEffort(),
 		Task: x.task, StartedBy: x.startedBy, Depth: x.depth,
+		Secrets: addSecretNames(nil, req.GetSecrets()),
 	}
 	if sb == sandboxDocker {
 		a.Container = containerName(cfg, id)
@@ -278,6 +285,10 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 		}
 		images = append(images, p)
 	}
+	secrets, err := writeSecrets(stateDir, req.GetSecrets())
+	if err != nil {
+		return res, err
+	}
 	if a.Isolation == isoWorktree {
 		wt := worktreeDir(base, repo, a.Name, a.ID)
 		if err := worktree.Add(ctx, worktree.AddOptions{Repo: repo, Path: wt, Branch: a.Branch}); err != nil {
@@ -326,6 +337,15 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 		// A sandboxed agent cannot reach the daemon to send messages.
 		instructions = strings.TrimSpace(instructions + "\n\n" + busNote(a.Name))
 	}
+	if text := secretText(req.GetSecrets(), secrets); text != "" {
+		// With the message, as when shared later; the system prompt only
+		// when there is none (the agent would answer a prompt of secrets).
+		if prompt != "" {
+			prompt += "\n\n" + text
+		} else {
+			instructions = strings.TrimSpace(instructions + "\n\n" + text)
+		}
+	}
 	if instructions != "" && !caps.Instructions {
 		prompt = strings.TrimSpace(instructions + "\n\n" + prompt)
 		instructions = ""
@@ -364,6 +384,7 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 		env[k] = v
 	}
 	env["FLEET_AGENT_ID"] = a.ID
+	env["FLEET_SECRETS"] = filepath.Join(stateDir, secretsDir)
 	env["FLEET_SOCKET"] = config.SocketPath()
 	env["FLEET_HOME"] = config.Path()
 	if !sandboxed {
