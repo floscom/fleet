@@ -36,15 +36,21 @@ func (s *Store) refreshDirs(ctx context.Context) {
 	s.mu.Unlock()
 }
 
-// linkLocked updates the links of every skill.
+// linkLocked updates the links of every skill, the built-in ones
+// included. A built-in one's links go before the shared skill that takes
+// its place is linked, and come after a shared one's links went.
 func (s *Store) linkLocked() {
 	names := s.localNames()
+	builtins := s.builtinsLocked(names)
 	for _, dir := range s.dirs {
-		if len(names) > 0 {
+		if len(names)+len(builtins) > 0 {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				s.opts.Log.Warn("skills: creating a skills folder failed", "dir", dir, "err", err)
 				continue
 			}
+		}
+		if s.opts.BuiltinDir != "" {
+			unlinkGone(s.opts.BuiltinDir, dir, builtins)
 		}
 		for _, name := range names {
 			if err := link(s.opts.Dir, dir, name); err != nil && !errors.Is(err, errConflict) {
@@ -52,6 +58,11 @@ func (s *Store) linkLocked() {
 			}
 		}
 		unlinkGone(s.opts.Dir, dir, names)
+		for _, name := range builtins {
+			if err := link(s.opts.BuiltinDir, dir, name); err != nil && !errors.Is(err, errConflict) {
+				s.opts.Log.Warn("skills: linking a built-in skill failed", "skill", name, "dir", dir, "err", err)
+			}
+		}
 	}
 }
 

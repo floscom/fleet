@@ -201,7 +201,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
 | `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Not from Docker-sandboxed agents yet. |
-| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. |
+| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`), `add` installs it on this machine and `rm` turns it off there. |
 | `fleet team [ls]` / `team create <hub> <name>` / `team invite` / `team join <invite>` / `team publish <skill>` / `team subscribe <member>/<skill\|*>` / ... | Share skills with other people's fleets in a [team](#teams): members, invites, publishing, subscriptions, pins (`fleet team --help`). |
 | `fleet hub [--autocert DOMAIN \| --listen ADDR]` / `hub code` | Run a [team hub](#running-a-team-hub), or print a one-time team creation code from it. |
 | `fleet sandbox build [--pull] [--tag T]` / `sandbox dockerfile` | Build the Docker image sandboxed agents run in (on the server) / print its Dockerfile. |
@@ -292,7 +292,10 @@ fleet msg claude-auditshield-website-1 "Which API version does the site call?" -
   is not limited.
 - **Agents know.** Every Claude Code and Codex agent fleet starts is told in
   its system prompt that it runs in fleet and how to use `fleet msg`, and
-  finds this daemon's own `fleet` first on its `PATH` (`~/.fleet/bin`).
+  finds this daemon's own `fleet` first on its `PATH` (`~/.fleet/bin`). The
+  [built-in skill](#built-in-skills) `fleet-handover` tells them the rest:
+  when to hand work over, how to brief the receiver, when to wait for the
+  reply, and how to answer a message they get.
 - **Limits.** Agents on this machine only for now (`fleet -H other msg ...`
   sends as a person, and only `--wait` gets the reply), and not from Docker
   sandboxes. The receiver must report the end of its turns and keep a
@@ -847,6 +850,28 @@ fleet skill rm deploy                          # deleted on every machine
   key can put code on every machine; that is no more than the key already
   allows (it can start a shell on all of them).
 - Sandboxed agents don't see shared skills yet.
+
+#### Built-in skills
+
+Some skills come with fleet: for now `fleet-handover`, how agents hand
+work to each other with `fleet msg` and `fleet cp`. Each daemon writes its
+own release's copy into `~/.fleet/builtin-skills` when it starts and links
+it into the agent CLIs' skills folders like a shared skill, so it always
+matches the fleet running there; they are not sent between machines.
+
+```
+fleet skill                      # built-in skills show with "built into fleet"
+fleet skill rm fleet-handover    # turned off on this machine
+fleet skill add fleet-handover   # installed again
+```
+
+- They are on unless turned off; what is off is kept per machine in
+  `~/.fleet/builtin-skills.json`.
+- A shared skill of the same name takes a built-in one's place. To change
+  one, share a copy: `fleet skill add ~/.fleet/builtin-skills/fleet-handover`
+  copies it into `~/.fleet/skills`, where it is yours (and no longer
+  follows fleet's releases) until you delete it again.
+- A skill of your own of that name in a CLI's folder is never replaced.
 
 ### Running a team hub
 

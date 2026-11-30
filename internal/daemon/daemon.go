@@ -150,8 +150,10 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	sk, err := skills.Open(skills.Options{
 		Dir: config.Path("skills"), State: config.Path("skills.json"), ID: d.server.ID, Name: cfg.Name,
-		LinkDirs: func(ctx context.Context) []string { return adapter.SkillDirs(ctx, opts.Adapters) },
-		Log:      d.log,
+		LinkDirs:     func(ctx context.Context) []string { return adapter.SkillDirs(ctx, opts.Adapters) },
+		BuiltinDir:   config.Path("builtin-skills"),
+		BuiltinState: config.Path("builtin-skills.json"),
+		Log:          d.log,
 	})
 	if err != nil {
 		d.log.Warn("shared skills disabled", "err", err)

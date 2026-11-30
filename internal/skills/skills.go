@@ -118,7 +118,11 @@ type Options struct {
 	// LinkDirs returns the agent CLIs' skills folders to link the skills
 	// into; nil links nowhere.
 	LinkDirs func(ctx context.Context) []string
-	Log      *slog.Logger
+	// BuiltinDir is where the skills built into fleet are put to be linked
+	// (builtin.go), BuiltinState the file of those turned off here; with
+	// no BuiltinDir they are left out.
+	BuiltinDir, BuiltinState string
+	Log                      *slog.Logger
 }
 
 // Store is the shared skills folder of this machine and its manifest.
@@ -162,12 +166,19 @@ func Open(opts Options) (*Store, error) {
 		}
 	}
 	// Leftovers of an Apply cut short.
-	if des, err := os.ReadDir(opts.Dir); err == nil {
+	for _, dir := range []string{opts.Dir, opts.BuiltinDir} {
+		des, err := os.ReadDir(dir)
+		if dir == "" || err != nil {
+			continue
+		}
 		for _, de := range des {
 			if strings.HasPrefix(de.Name(), tempPrefix) {
-				os.RemoveAll(filepath.Join(opts.Dir, de.Name()))
+				os.RemoveAll(filepath.Join(dir, de.Name()))
 			}
 		}
+	}
+	if opts.BuiltinDir != "" {
+		s.putBuiltins()
 	}
 	return s, nil
 }
