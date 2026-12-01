@@ -99,6 +99,9 @@ type Notice struct {
 	Tag string `json:"tag"`
 	// Agent is the agent to open when the notification is tapped.
 	Agent string `json:"agent,omitempty"`
+	// Flag marks a notification about an agent that needs the user: its
+	// icon is the mark with the top line amber.
+	Flag bool `json:"flag,omitempty"`
 	// Badge is the number of agents that need the user, for the app's
 	// badge; nil leaves the badge as it is.
 	Badge *int `json:"badge,omitempty"`
@@ -604,6 +607,7 @@ func notice(prev string, a Agent) (Notice, bool) {
 	case a.State == "needs_input":
 		n.Title = name + " needs you"
 		n.Body = firstNonEmpty(a.StateDetail, "Waiting for your answer")
+		n.Flag = true
 	case a.State == "idle" && (prev == "working" || prev == "running"):
 		n.Title = name + " is done"
 		n.Body = firstNonEmpty(a.StateDetail, "Finished its turn")

@@ -1,14 +1,11 @@
-# fleet
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/fleet-lockup-dark.svg">
+    <img src="docs/brand/fleet-lockup.svg" alt="fleet" height="57">
+  </picture>
+</h1>
 
-```
-███████╗██╗     ███████╗███████╗████████╗
-██╔════╝██║     ██╔════╝██╔════╝╚══██╔══╝
-█████╗  ██║     █████╗  █████╗     ██║
-██╔══╝  ██║     ██╔══╝  ██╔══╝     ██║
-██║     ███████╗███████╗███████╗   ██║
-╚═╝     ╚══════╝╚══════╝╚══════╝   ╚═╝
-agents in formation // lan // tmux
-```
+**Agents in formation.**
 
 fleet runs coding agents (Claude Code, Codex, Gemini CLI, a plain shell, and more
 through adapters) in tmux sessions on a server, and lets your other

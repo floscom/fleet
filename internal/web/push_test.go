@@ -332,5 +332,8 @@ func TestNotice(t *testing.T) {
 		if ok != (c.title != "") || n.Title != c.title {
 			t.Errorf("%s -> %s: %q %v, want %q", c.prev, c.state, n.Title, ok, c.title)
 		}
+		if n.Flag != (c.state == "needs_input" && ok) {
+			t.Errorf("%s -> %s: flag %v", c.prev, c.state, n.Flag)
+		}
 	}
 }

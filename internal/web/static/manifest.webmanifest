@@ -7,8 +7,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#111213",
-  "theme_color": "#111213",
+  "background_color": "#121212",
+  "theme_color": "#121212",
   "categories": ["developer", "productivity", "utilities"],
   "launch_handler": { "client_mode": ["focus-existing", "auto"] },
   "icons": [

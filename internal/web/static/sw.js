@@ -10,8 +10,8 @@
 // fetches the shell again and drops the old copy.
 const VERSION = '__SHELL_VERSION__';
 const CACHE = 'fleet-shell-' + VERSION;
-const SHELL = ['/', '/app.js', '/app.css', '/theme.js', '/favicon.svg', '/favicon.ico', '/manifest.webmanifest',
-  '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
+const SHELL = ['/', '/app.js', '/app.css', '/theme.js', '/favicon.svg', '/favicon.ico', '/favicon-flag.svg', '/favicon-flag.ico',
+  '/manifest.webmanifest', '/icon-192.png', '/icon-flag-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
 // Transcript images (GET .../agents/<id>/image?...) never change: they are
 // kept here, the latest IMG_KEEP, and dropped on sign-out by the page.
 const IMAGES = 'fleet-img';
@@ -113,7 +113,8 @@ self.addEventListener('push', (ev) => {
       body: n.body || '',
       tag: n.tag || undefined,
       renotify: !!n.tag,
-      icon: '/icon-192.png',
+      // An agent that needs you: the mark with its top line amber.
+      icon: n.flag ? '/icon-flag-192.png' : '/icon-192.png',
       timestamp: Date.now(),
       data: { agent: n.agent || '' },
     });

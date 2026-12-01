@@ -15,11 +15,12 @@ component), `theme.js` (applies the theme before the first paint) and
   Machines, folders and paired apps are background facts.
 - Character: calm, polished chat; native-app feel; fast. It must not feel like
   a terminal toy (no ASCII art, no monospace everywhere, no neon on black).
-- Foundation: the FLEET wordmark in block letters (figlet "ANSI Shadow", as
-  in the old header), the app-icon glyph (three blocks in a V formation,
-  emerald lead) and emerald as the brand color; vanilla JS and plain CSS,
-  no framework, no build step; CSP `script-src 'self'; style-src 'self'`
-  (no inline scripts, no `style=""` attributes).
+- Foundation: the fleet brand kit (`../fleet-brand`, BRANDBOOK §8.2): the
+  mark "the rig" (a sail of four lines of terminal output over a hull) and
+  its lockup with the word, black and white with one colour, Flag amber,
+  that means only "an agent needs you"; vanilla JS and plain CSS, no
+  framework, no build step; CSP `script-src 'self'; style-src 'self'` (no
+  inline scripts, no `style=""` attributes).
 - References (behavior, not looks): desktop coding-agent chat apps put
   sessions in a left sidebar, the conversation on the right and the prompt
   box at the bottom, with agent, model and effort inside the prompt box.
@@ -54,13 +55,13 @@ component), `theme.js` (applies the theme before the first paint) and
 
 | Role | Project choice |
 | --- | --- |
-| Color | Tokens defined once with `light-dark()`; `<html data-theme="system\|light\|dark">` sets `color-scheme`. Light: canvas `#ffffff`, sidebar `#f4f6f5`, surface `#eef1f0`, text `#151918`, secondary `#454d4b`, muted `#5f6866`, decorative line `#e3e7e5`, control border `#858f8c`. Dark: canvas `#18191a`, sidebar `#111213`, surface `#232426`, raised `#2a2b2d`, text `#ececec`, secondary `#c4c7c9`, muted `#9a9fa3`, line `#2b2d2f`, control border `#6f7479`. Action: `#0a7f5a` with white text (light), `#3ecf98` with `#04261a` (dark). Focus ring = action color. Status: needs input amber, working blue, failed red, usage limit orange, workflow violet, note yellow, online green. |
+| Color | Tokens defined once with `light-dark()`; `<html data-theme="system\|light\|dark">` sets `color-scheme`. Neutrals without tint, from the brand kit. Light: canvas Sail `#ffffff`, sidebar Haze `#f4f4f4`, surface `#f0f0f0`, text Hull `#161616`, secondary `#4b4b4b`, muted Fog `#636363`, decorative line Rope `#e6e6e6`, control border Edge `#868686`. Dark: canvas Night `#171717`, sidebar `#121212`, surface Deck `#232323`, raised `#2b2b2b`, text Foam `#ededed`, secondary `#c6c6c6`, muted Mist `#a3a3a3`, line Rigging `#2e2e2e`, control border Slack `#737373`. No action colour: the primary action is the text colour (Hull with white text, Foam with Night text); links are the text colour, underlined; focus ring = text colour. Flag amber `#feb41f` only for "needs you" (badge dot, count; as text Flag Deep `#975800` on light, on the tint `#fff3d6`), never alone on light without words. Status: working `#2557d6` / `#8aa8ff`, done and online `#1f7a45` / `#5cc98a`, failed `#c0261b` / `#ff7468`; warnings that need no answer (connection, paused queue, usage meter, git dirty and behind) orange `--warn`, as the usage limit; workflow violet, note yellow. |
 | Typography | System UI stack (no web font: the binary stays small and it looks native on macOS and iOS); system mono for code, paths and branches only. Scale: page title 24/30 semibold, chat title 15/20 semibold, message 15/1.65 (16 on phones), UI 13.5–14/20, meta 12/16, code 13/20. Labels in sentence case. |
 | Layout | Sidebar 288 px; conversation column max 760 px; inspector 440 px beside the chat from 1200 px, as an overlay below. Below 1024 px the sidebar is a drawer; below 640 px screens stack (list → chat → detail). |
 | Spacing | 4 px steps; 8 inside a group, 16–24 between groups, 32+ between page sections. |
 | Surfaces | Radius by role: 6 kbd and small chips, 10 buttons, inputs, rows and tool calls, 14 cards and menus, 22 the prompt box, round for status pills and composer pickers. Elevation only for the prompt box, menus, sheets and dialogs. |
 | Media | One line-icon family (1.75 stroke, 16/18/20 px) in an inline sprite; provider logos as avatars. |
-| Shell | The FLEET wordmark top left of the sidebar, 20 px tall (22 on phones): the old header's block letters redrawn as vectors, letters in the text color, the box-drawing shadow as a thin muted line. The V glyph stays the favicon and app icon. Device dots and settings at the sidebar's foot. |
+| Shell | The lockup (mark and word, the kit's `fleet-lockup.svg`) top left of the sidebar in the text colour, the mark 21 px tall (1.5 px a unit: on whole device pixels on 2x screens; the kit's 28 px was too big). Favicon, app icons and iOS launch screens are drawn from the same mark by `internal/web/gen_icons.go`; while a session needs you the tab shows the flag favicon (the mark on a Hull tile, its top line amber) and push notifications about it the flag icon. Device dots and settings at the sidebar's foot. |
 | Themes | System (default), Light, Dark; chosen in Settings (the gear at the foot of the sidebar, top right on phones), kept in localStorage and applied before the first paint. |
 
 ## Components and states
@@ -95,14 +96,15 @@ component), `theme.js` (applies the theme before the first paint) and
   the cache and catch up as the daemon answers; "Connecting…" only shows
   after 1.5 s without it.
 - Access: muted text ≥ 4.5:1 and control borders ≥ 3:1 in both themes
-  (checked with antislop's contrast-check); focus ring 2 px in the action
-  color; native `<dialog>`; menus with arrow keys and Esc; live region for
+  (checked with antislop's contrast-check); focus ring 2 px in the text
+  colour; native `<dialog>`; menus with arrow keys and Esc; live region for
   toasts; touch targets ≥ 40 px.
 
 ## Motion
 
 - 120–160 ms fades for hovers and menus; 240 ms slides for phone screens and
-  sheets; spinner only for working states. `prefers-reduced-motion` turns
+  sheets, on the kit's `cubic-bezier(.2, 0, 0, 1)`; spinner only for
+  working states. `prefers-reduced-motion` turns
   slides into cuts and spinners into still rings.
 
 ## Data the design relies on
@@ -116,3 +118,7 @@ component), `theme.js` (applies the theme before the first paint) and
 ## Open items
 
 - Not verified on a real iPhone (safe areas, keyboard, haptics, swipes).
+- Brand kit leftovers (BRANDBOOK §10): radii stay 6–22 px with round
+  pickers (the kit has 4 / 8 / 12); the kit has no warning colour (orange
+  stands in), no dark tints for Flag and the status colours, no hover tone
+  for the primary button. The type stays the system UI stack.
