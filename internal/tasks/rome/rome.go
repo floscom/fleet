@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -430,11 +431,35 @@ type batch struct {
 
 // Receive receives up to n messages of the pull webhook.
 func (s *Source) Receive(ctx context.Context, n int, wait, lease time.Duration) ([]tasks.Message, error) {
-	me, err := s.Me(ctx)
+	id, err := s.Queue(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.Queue(ctx)
+	msgs, err := s.receive(ctx, id, n, wait, lease, s.convert)
+	if err != nil && isNotFound(err) {
+		// The webhook is gone: find the account's again next time.
+		s.forgetQueue(id)
+	}
+	return msgs, err
+}
+
+// ReceiveComments receives up to n messages of pull webhook queue, which
+// carries comment.created events; only comments people wrote come out,
+// as events of kind tasks.Comment.
+func (s *Source) ReceiveComments(ctx context.Context, queue string, n int, wait, lease time.Duration) ([]tasks.Message, error) {
+	return s.receive(ctx, queue, n, wait, lease, s.convertComment)
+}
+
+// AckComments deletes the message of handle from pull webhook queue.
+func (s *Source) AckComments(ctx context.Context, queue, handle string) error {
+	return s.entryOn(ctx, queue, "delete-messages", map[string]any{"id": "1", "receipt_handle": handle})
+}
+
+// receive receives up to n messages of pull webhook id, turning their
+// events into tasks.Events with convert.
+func (s *Source) receive(ctx context.Context, id string, n int, wait, lease time.Duration,
+	convert func(context.Context, tasks.Account, rawEvent) (tasks.Event, bool)) ([]tasks.Message, error) {
+	me, err := s.Me(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -455,10 +480,6 @@ func (s *Source) Receive(ctx context.Context, n int, wait, lease time.Duration) 
 		} `json:"messages"`
 	}
 	if err := s.call(ctx, http.MethodPost, "/webhooks/"+url.PathEscape(id)+"/receive-messages", nil, body, &out, requestTimeout+wait); err != nil {
-		if isNotFound(err) {
-			// The webhook is gone: find the account's again next time.
-			s.forgetQueue(id)
-		}
 		return nil, err
 	}
 	msgs := make([]tasks.Message, 0, len(out.Messages))
@@ -481,13 +502,57 @@ func (s *Source) Receive(ctx context.Context, n int, wait, lease time.Duration) 
 			}
 		}
 		for _, raw := range b.Events {
-			if ev, ok := s.convert(ctx, me, raw); ok {
+			if ev, ok := convert(ctx, me, raw); ok {
 				msg.Events = append(msg.Events, ev)
 			}
 		}
 		msgs = append(msgs, msg)
 	}
 	return msgs, nil
+}
+
+// convertComment turns a comment.created event into a tasks.Comment: only
+// a person's comment (a service account's or fleet's own are not news),
+// and not one that mentions the account (mention.created brings that).
+func (s *Source) convertComment(_ context.Context, me tasks.Account, raw rawEvent) (tasks.Event, bool) {
+	if raw.Type != "comment.created" || raw.Channel == "import" {
+		return tasks.Event{}, false
+	}
+	var d struct {
+		Issue   issueRef `json:"issue"`
+		Comment struct {
+			ID       string   `json:"id"`
+			Author   author   `json:"author"`
+			Body     string   `json:"body"`
+			Mentions []author `json:"mentions"`
+		} `json:"comment"`
+	}
+	if json.Unmarshal(raw.Data, &d) != nil {
+		return tasks.Event{}, false
+	}
+	c := d.Comment
+	if c.Author.Kind != "human" || c.Author.ID == me.ID || strings.TrimSpace(c.Body) == "" ||
+		slices.ContainsFunc(c.Mentions, func(a author) bool { return a.ID == me.ID }) {
+		return tasks.Event{}, false
+	}
+	ev := tasks.Event{ID: raw.ID, Kind: tasks.Comment, Issue: d.Issue.Key, At: raw.OccurredAt}
+	if ev.Issue == "" {
+		return ev, false
+	}
+	if raw.Project != nil {
+		ev.Project = raw.Project.Key
+	}
+	if ev.Project == "" {
+		ev.Project = projectOf(ev.Issue)
+	}
+	who := c.Author.Name
+	if who == "" {
+		who = c.Author.who()
+	} else if c.Author.Handle != "" {
+		who += " (@" + c.Author.Handle + ")"
+	}
+	ev.Text = fmt.Sprintf("Comment on %s from %s:\n\n%s", ev.Issue, who, tasks.Quote(c.Body))
+	return ev, true
 }
 
 func (s *Source) forgetQueue(id string) {
@@ -518,6 +583,11 @@ func (s *Source) entry(ctx context.Context, op string, entry map[string]any) err
 	if err != nil {
 		return err
 	}
+	return s.entryOn(ctx, id, op, entry)
+}
+
+// entryOn sends one entry to a batch operation of pull webhook id.
+func (s *Source) entryOn(ctx context.Context, id, op string, entry map[string]any) error {
 	var out struct {
 		Failed []struct {
 			Code    string `json:"code"`
@@ -557,6 +627,7 @@ type ask struct {
 
 type answer struct {
 	By         author `json:"by"`
+	Option     *int   `json:"option"`
 	Text       string `json:"text"`
 	OptionText string `json:"option_text"`
 	Comment    string `json:"comment"`
@@ -635,6 +706,11 @@ func (s *Source) convert(ctx context.Context, me tasks.Account, raw rawEvent) (t
 			return ev, false
 		}
 		ev.Kind, ev.Start = tasks.News, true
+		ev.Ask = &tasks.AskAnswer{ID: d.Ask.ID, State: tasks.AskAnswered, By: d.Answer.By.who(), Option: -1,
+			OptionText: d.Answer.OptionText, Text: d.Answer.Text, Comment: d.Answer.Comment}
+		if d.Answer.Option != nil {
+			ev.Ask.Option = *d.Answer.Option
+		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "%s answered your %s on %s (%s):\n\n%s\n\nAnswer:\n", d.Answer.By.who(), askKind(d.Ask.Kind), ev.Issue, d.Ask.ID, tasks.Quote(d.Ask.Text))
 		if d.Answer.OptionText != "" {
@@ -772,7 +848,7 @@ func (s *Source) Issue(ctx context.Context, key string) (tasks.Issue, error) {
 	is := tasks.Issue{
 		Key: out.Key, Title: out.Title, URL: s.base + "/" + url.PathEscape(out.Key), Project: out.Project.Key,
 		Type: out.Type, Status: out.Status.Name, Done: out.Status.Category == "done", Priority: out.Priority,
-		Reporter: out.Reporter.who(), Labels: out.Labels, Description: out.Description,
+		Reporter: out.Reporter.who(), ReporterID: out.Reporter.ID, Labels: out.Labels, Description: out.Description,
 	}
 	if out.Parent != nil {
 		is.Parent = strings.TrimSpace(out.Parent.Key + " " + out.Parent.Title)
@@ -820,19 +896,120 @@ func (s *Source) Projects(ctx context.Context) ([]tasks.Project, error) {
 // maxSummary is Rome's limit on a heartbeat summary.
 const maxSummary = 200
 
-// Heartbeat sends POST /me/heartbeat.
+// Heartbeat sends POST /me/heartbeat, with the session when p names one.
+// A Rome that refuses the session fields (422: an older one) gets
+// tasks.ErrNoSessions.
 func (s *Source) Heartbeat(ctx context.Context, p tasks.Presence) error {
 	body := map[string]string{"state": p.State}
 	if p.Issue != "" {
 		body["issue_key"] = p.Issue
 	}
 	if sum := strings.Join(strings.Fields(p.Summary), " "); sum != "" {
-		if r := []rune(sum); len(r) > maxSummary {
-			sum = string(r[:maxSummary-1]) + "…"
-		}
-		body["summary"] = sum
+		body["summary"] = truncate(sum, maxSummary)
 	}
-	return s.call(ctx, http.MethodPost, "/me/heartbeat", nil, body, nil, requestTimeout)
+	if p.Session != "" {
+		body["session"] = p.Session
+		if l := strings.Join(strings.Fields(p.Label), " "); l != "" {
+			body["session_label"] = truncate(l, maxLabel)
+		}
+	}
+	err := s.call(ctx, http.MethodPost, "/me/heartbeat", nil, body, nil, beatTimeout)
+	if err != nil && p.Session != "" && strings.Contains(err.Error(), ": 422 ") {
+		return fmt.Errorf("%w: %v", tasks.ErrNoSessions, err)
+	}
+	return err
+}
+
+// maxLabel is Rome's limit on a heartbeat's session_label.
+const maxLabel = 64
+
+// beatTimeout bounds a heartbeat: a slow Rome must not hold up the next.
+var beatTimeout = 5 * time.Second
+
+// askTimeout bounds the calls about asks.
+var askTimeout = 10 * time.Second
+
+// CreateAsk creates a question, or a decision when r has options, on
+// r.Issue (POST /issues/{key}/asks).
+func (s *Source) CreateAsk(ctx context.Context, r tasks.AskRequest) (string, error) {
+	body := map[string]any{"kind": "question", "addressed_to": r.To, "text": truncate(r.Text, 50000), "blocking": r.Blocking}
+	if len(r.Options) >= 2 {
+		opts := make([]string, 0, len(r.Options))
+		for _, o := range r.Options {
+			opts = append(opts, truncate(strings.Join(strings.Fields(o), " "), 200))
+		}
+		body["kind"], body["options"] = "decision", opts
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	ctx = context.WithValue(ctx, idemKey{}, r.Key)
+	if err := s.call(ctx, http.MethodPost, "/issues/"+url.PathEscape(r.Issue)+"/asks", nil, body, &out, askTimeout); err != nil {
+		return "", err
+	}
+	return out.ID, nil
+}
+
+// GetAsk returns where ask id stands (GET /asks/{id}).
+func (s *Source) GetAsk(ctx context.Context, id string) (tasks.AskAnswer, error) {
+	var out struct {
+		ID     string  `json:"id"`
+		State  string  `json:"state"`
+		Answer *answer `json:"answer"`
+	}
+	if err := s.call(ctx, http.MethodGet, "/asks/"+url.PathEscape(id), nil, nil, &out, askTimeout); err != nil {
+		return tasks.AskAnswer{}, err
+	}
+	a := tasks.AskAnswer{ID: out.ID, State: out.State, Option: -1}
+	switch out.State {
+	case tasks.AskOpen, tasks.AskAnswered:
+	default:
+		// approved, rejected, ...: closed without an answer to give.
+		a.State = tasks.AskWithdrawn
+	}
+	if out.Answer != nil {
+		a.By, a.Text, a.OptionText, a.Comment = out.Answer.By.who(), out.Answer.Text, out.Answer.OptionText, out.Answer.Comment
+		if out.Answer.Option != nil {
+			a.Option = *out.Answer.Option
+		}
+	}
+	return a, nil
+}
+
+// WithdrawAsk withdraws ask id (POST /asks/{id}/withdraw); one that is
+// closed already (409) is left as it is.
+func (s *Source) WithdrawAsk(ctx context.Context, id, reason string) error {
+	body := map[string]string{}
+	if reason != "" {
+		body["reason"] = truncate(reason, 1000)
+	}
+	err := s.call(ctx, http.MethodPost, "/asks/"+url.PathEscape(id)+"/withdraw", nil, body, nil, askTimeout)
+	if err != nil && (strings.Contains(err.Error(), ": 409 ") || isNotFound(err)) {
+		return nil
+	}
+	return err
+}
+
+// Principal finds the person with handle who can browse project
+// (GET /principals?q=&project=&kind=human).
+func (s *Source) Principal(ctx context.Context, project, handle string) (string, error) {
+	handle = strings.TrimPrefix(strings.TrimSpace(handle), "@")
+	q := url.Values{"q": {handle}, "kind": {"human"}, "limit": {"20"}}
+	if project != "" {
+		q.Set("project", project)
+	}
+	var page struct {
+		Items []author `json:"items"`
+	}
+	if err := s.call(ctx, http.MethodGet, "/principals", q, nil, &page, askTimeout); err != nil {
+		return "", err
+	}
+	for _, p := range page.Items {
+		if strings.EqualFold(p.Handle, handle) {
+			return p.ID, nil
+		}
+	}
+	return "", nil
 }
 
 // Setup gives the agent Rome's MCP server and the REST API's URL and token.

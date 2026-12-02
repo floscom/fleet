@@ -65,6 +65,7 @@ message ClientMessage {
     StartTaskRequest start_task = 71;
     SetupTaskSourceRequest setup_task_source = 72;
     EditTasksRequest edit_tasks = 73;
+    LinkTaskRequest link_task = 74;
 
     // Agents
     ListAgentsRequest list_agents = 30;
@@ -131,6 +132,7 @@ message ServerMessage {
     StartTaskResponse start_task = 71;
     SetupTaskSourceResponse setup_task_source = 72;
     EditTasksResponse edit_tasks = 73;
+    LinkTaskResponse link_task = 74;
 
     ListAgentsResponse list_agents = 30;
     RunAgentResponse run_agent = 31;
@@ -719,6 +721,13 @@ message AgentTask {
   string url = 5;
   // Every ticket's key, in the order the agent works them.
   repeated string keys = 6;
+  // The session was linked to the tickets (LinkTaskRequest) rather than
+  // started for them: it is not counted against max_agents, nor closed
+  // when they are done.
+  bool linked = 7;
+  // The ticket the session works on now (heartbeats, asks): the one
+  // linked last, else key.
+  string active = 8;
 }
 
 message ListTaskSourcesRequest {}
@@ -871,6 +880,26 @@ message StartTaskRequest {
 }
 
 message StartTaskResponse {
+  Agent agent = 1;
+}
+
+// Links a live agent's session to a ticket, or unlinks it. A linked
+// session gets the tracker's heartbeats from fleet (one per session), its
+// dialogs of questions are put to people on the ticket, and news and
+// comments on the ticket reach it. Linking an agent started for tickets
+// makes the ticket its active one; unlinking it stops the heartbeats of
+// the ticket linked last. An agent linked by hand is unlinked whole.
+message LinkTaskRequest {
+  // Agent id or name.
+  string agent = 1;
+  // The [[tasks]] source; may be empty when there is only one.
+  string source = 2;
+  // The ticket's key; empty with unlink.
+  string key = 3;
+  bool unlink = 4;
+}
+
+message LinkTaskResponse {
   Agent agent = 1;
 }
 

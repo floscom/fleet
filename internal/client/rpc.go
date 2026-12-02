@@ -258,6 +258,14 @@ func (c *Client) StartTask(ctx context.Context, source, key string) (*fleetv1.Ag
 	return r.GetAgent(), err
 }
 
+// LinkTask links agent's session to ticket key of source ("" when there is
+// one), or with unlink unlinks it, and returns the agent.
+func (c *Client) LinkTask(ctx context.Context, agent, source, key string, unlink bool) (*fleetv1.Agent, error) {
+	r, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_LinkTask{LinkTask: &fleetv1.LinkTaskRequest{Agent: agent, Source: source, Key: key, Unlink: unlink}}},
+		(*fleetv1.ServerMessage).GetLinkTask)
+	return r.GetAgent(), err
+}
+
 // SetupTaskSource creates the queue of task source source ("" when there
 // is one) unless it has one, and returns it.
 func (c *Client) SetupTaskSource(ctx context.Context, in *fleetv1.SetupTaskSourceRequest) (*fleetv1.SetupTaskSourceResponse, error) {

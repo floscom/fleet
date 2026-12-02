@@ -198,6 +198,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet msg <agent\|folder> <text...> [--wait [--timeout D]] [--new] [--no-reply]` | Send a [message to another agent](#messages-between-agents), or to the agent working in a folder (started for it if none runs), and get its answer back. For a new agent: `--agent`, `--name`, `--model`, `--effort`, `--pinned`, `--worktree`. |
 | `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
+| `fleet rome link <ticket> [--agent A]` / `fleet rome unlink` (also `fleet tasks link`/`unlink`) | Link a session (the one it runs in, by `FLEET_AGENT_ID`) to a ticket, or unlink it: see [linked sessions](#task-trackers). |
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
@@ -483,11 +484,15 @@ adapter = "claude"                         # default
 # model, effort, isolation ("worktree" | "pinned"), sandbox ("none" | "docker"),
 # args (extra CLI arguments), max_agents (default 3) are optional
 # close_after = "1h"                       # default; "30m", or "off" to keep agents of done tickets open
+# session_heartbeats = false               # one heartbeat for the account instead of one per session
+# ask_to = ["florian"]                     # whom dialog questions go to; default: the ticket's reporter
+# comments_webhook = "whk_…"               # second pull webhook (comment.created) for comments to sessions
 instructions = "Run the tests and open a pull request when you are done."
 
 [[tasks.project]]
 key = "ROME"
 path = "/mnt/data/rome"          # absolute, inside a root; or root = "code" (+ path = "rome")
+# comments = true                # pass people's comments on its tickets to their sessions
 # adapter, model, effort, isolation, sandbox, args, instructions override the source's
 ```
 
@@ -504,7 +509,9 @@ Its `prompt` and `route` work as described below. Add `agent.setup_changed`
 to its events so fleet hears about setup changes at once.
 
 **Setting projects up in Rome.** You can leave mapping to Rome's people
-instead of `fleet tasks map`. fleet declares the setting **Folder** through
+instead of `fleet tasks map`. fleet declares the settings **Folder**,
+**Start sessions** (`auto_start`) and **Comments to session**
+(`comments_to_session`) through
 Rome's agent setup, and Rome then asks for a folder in each project the
 account is a member of. People fill it in under Project settings → Members,
 or on the agent's page. fleet works a project set up there in that folder,
@@ -516,7 +523,11 @@ whether it can work it: *ready* ("fleet on zerox works it in /srv/web"), or
 setup at start, every 2 minutes, at once on `agent.setup_changed` and when
 you map or unmap a project. When a project becomes ready, the tickets
 assigned to the account there that nobody started (status category To Do)
-get an agent, as if they had just been assigned. `fleet tasks` lists the
+get an agent, as if they had just been assigned. A project set up only in
+Rome starts sessions by itself only when its Start sessions setting is
+`yes`; otherwise its Folder serves `fleet tasks start` and linked sessions,
+and its assignments are ignored. Projects mapped in `config.toml` always
+start sessions. `fleet tasks` lists the
 projects set up in Rome, with their folder or what is missing. Keep in mind
 that whoever may edit a project's members in Rome chooses where on this
 machine its agents run, within your roots.
@@ -573,9 +584,36 @@ Here is what happens:
   and its worktree stay. An agent with a ticket that is not done stays
   however long it idles, and so does one at work or with messages queued.
   `fleet tasks set close_after 30m` applies at once.
-- **Presence.** While its agents work, fleet sends Rome the account's
-  heartbeats ("working on ROME-42 · Bash: go test"), so the agent itself
-  doesn't have to.
+- **Presence.** fleet sends Rome one heartbeat per linked session (see
+  below), every 45 s and on each change, naming the session (`session` =
+  agent ID, `session_label` = its name): *working* while its turn goes on
+  ("Bash: go test"), *waiting* while it waits in a dialog, *idle* when the
+  turn ended, and idle once when it is unlinked or ends. A Rome that does
+  not take sessions (422) gets one heartbeat for the account for an hour,
+  as does every Rome with `session_heartbeats = false`.
+
+**Linked sessions.** A session fleet started for tickets is linked to them.
+Any other session links itself with `fleet rome link ROME-17` (also
+`fleet tasks link`, `--agent` for another session; the rome skill does it
+when `FLEET_AGENT_ID` is set) and `fleet rome unlink`. Only for a linked
+session does fleet call Rome; the others behave as without a tracker. A
+linked session gets the heartbeats above and the news on its ticket, and:
+
+- **Questions go to Rome.** When it asks in a dialog of choices (Claude's
+  AskUserQuestion), fleet puts the question on the ticket as a blocking
+  ask: to `ask_to`, else the ticket's reporter; a decision with the
+  options when it is one question with 2 to 10 of them. The first answer
+  wins: one given in Rome answers the dialog, one given in the terminal or
+  on the dashboard withdraws the ask. Rome down: the dialog just waits in
+  the terminal.
+- **Comments.** With `comments_webhook` set, comments people (not agents)
+  write on its ticket reach it as `[Rome] Comment on …` messages after its
+  turn, in projects with `comments = true` or Comments to session `yes`.
+  Set that webhook up in Rome: pull delivery, owned by fleet's account,
+  `only_mine` off, event types `comment.created` only.
+
+Every call to Rome for a linked session has a short timeout and runs
+beside the session, so a slow or missing Rome never holds one up.
 
 `fleet tasks` shows the account, its webhook, the batches in work, the
 tickets waiting for an agent, and each project's folder. The dashboard

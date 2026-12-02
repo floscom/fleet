@@ -68,6 +68,23 @@ type TaskSource struct {
 	// Archive does: a duration ("1h", "30m"), or "off" to leave such agents
 	// open. Default DefaultTaskCloseAfter.
 	CloseAfter string `toml:"close_after,omitempty"`
+	// SessionHeartbeats: fleet sends one heartbeat per session (an agent
+	// started for tickets or linked to one, `fleet tasks link`), naming
+	// the session, so the tracker shows each apart. false sends one for
+	// the whole account, as trackers without sessions need. Default true;
+	// fleet falls back to one per account when the tracker refuses them.
+	SessionHeartbeats *bool `toml:"session_heartbeats,omitempty"`
+	// AskTo are the handles of the people a question an agent asks in its
+	// terminal (a dialog of choices) is put to on the tracker, as a
+	// blocking ask on its ticket. Empty: the ticket's reporter.
+	AskTo []string `toml:"ask_to,omitempty"`
+	// CommentsWebhook is a second queue, of the account's: Rome's pull
+	// webhook with only_mine false and event_types ["comment.created"].
+	// fleet passes the comments people write on a ticket to the session
+	// working it, in projects that switched it on (Project.Comments, or
+	// the project's "Comments to session" setting on the tracker). ""
+	// passes none.
+	CommentsWebhook string `toml:"comments_webhook,omitempty"`
 	// TaskAgent holds the defaults for every project of the source.
 	TaskAgent
 	Projects []TaskProject `toml:"project"`
@@ -105,6 +122,9 @@ type TaskProject struct {
 	// Root is a root's name; with it Path is relative ("" for the root
 	// itself).
 	Root string `toml:"root,omitempty"`
+	// Comments: pass the comments people write on its tickets to the
+	// sessions working them (needs CommentsWebhook).
+	Comments bool `toml:"comments,omitempty"`
 	// TaskAgent overrides the source's settings for this project; its
 	// Instructions are added to the source's.
 	TaskAgent
@@ -151,6 +171,11 @@ func parseCloseAfter(v string) (time.Duration, error) {
 		return 0, fmt.Errorf("close_after is a duration such as \"1h\" or \"30m\", or \"off\", not %q", v)
 	}
 	return d, nil
+}
+
+// SessionHeartbeatsOn reports whether heartbeats go per session.
+func (t TaskSource) SessionHeartbeatsOn() bool {
+	return t.SessionHeartbeats == nil || *t.SessionHeartbeats
 }
 
 // Project returns the project with key (case-insensitive).
@@ -257,6 +282,14 @@ func (c *Config) checkTasks() error {
 		}
 		if err := checkTaskAgent(t.TaskAgent); err != nil {
 			return fmt.Errorf("%s (%s): %w", where, name, err)
+		}
+		for _, h := range t.AskTo {
+			if strings.TrimSpace(strings.TrimPrefix(h, "@")) == "" {
+				return fmt.Errorf("%s (%s): ask_to has an empty handle", where, name)
+			}
+		}
+		if t.CommentsWebhook != "" && t.CommentsWebhook == t.Webhook {
+			return fmt.Errorf("%s (%s): comments_webhook must be another webhook than webhook", where, name)
 		}
 		keys := map[string]bool{}
 		for _, p := range t.Projects {

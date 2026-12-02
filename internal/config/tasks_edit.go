@@ -245,5 +245,6 @@ func cmpOr(v, def string) string {
 // a change of any of these restarts the source.
 func SameConnection(a, b TaskSource) bool {
 	return a.Kind == b.Kind && a.URL == b.URL && a.TokenFile == b.TokenFile && a.TokenEnv == b.TokenEnv &&
-		a.Token == b.Token && a.Webhook == b.Webhook && a.Disabled == b.Disabled
+		a.Token == b.Token && a.Webhook == b.Webhook && a.Disabled == b.Disabled &&
+		a.CommentsWebhook == b.CommentsWebhook
 }

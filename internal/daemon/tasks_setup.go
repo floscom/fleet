@@ -30,6 +30,58 @@ var folderSetting = tasks.SetupField{
 		"fleet starts the agents for the project's tickets there. A mapping in fleet's config.toml wins.",
 }
 
+// autoStartSetting and commentsSetting are the project's switches: start
+// a session when a ticket is assigned to the account, and pass comments on
+// its tickets to the sessions working them. Both are off unless set to
+// yes; a project mapped in config.toml always starts sessions.
+var (
+	autoStartSetting = tasks.SetupField{
+		Key:   "auto_start",
+		Label: "Start sessions",
+		Help: "yes: fleet starts a session in Folder when a ticket of the project is assigned to it, and picks up the ones assigned before. " +
+			"Anything else: it starts none by itself (a session may still link itself to a ticket).",
+	}
+	commentsSetting = tasks.SetupField{
+		Key:   "comments_to_session",
+		Label: "Comments to session",
+		Help: "yes: comments people write on a ticket reach the fleet session working it, once its turn ends. " +
+			"Needs fleet's comments webhook (comments_webhook in its config.toml).",
+	}
+)
+
+// setupOn reports whether a setup value says yes.
+func setupOn(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "yes", "y", "true", "on", "1":
+		return true
+	}
+	return false
+}
+
+// autoStartLocked reports whether tickets of project start sessions by
+// themselves: mapped in config.toml, or switched on on the tracker (as m
+// carries it, else as last read).
+func autoStartLocked(ts *taskSource, m tasks.Message, project string) bool {
+	if _, ok := ts.conf().Project(project); ok {
+		return true
+	}
+	key := strings.ToUpper(project)
+	vals, ok := m.Setup[key]
+	if !ok {
+		vals = ts.setupVals[key]
+	}
+	return setupOn(vals[autoStartSetting.Key])
+}
+
+// commentsOnLocked reports whether comments on project's tickets go to
+// their sessions.
+func commentsOnLocked(ts *taskSource, project string) bool {
+	if p, ok := ts.conf().Project(project); ok && p.Comments {
+		return true
+	}
+	return setupOn(ts.setupVals[strings.ToUpper(project)][commentsSetting.Key])
+}
+
 // syncSetups reads the setup of each source whose tracker has one when it
 // is due: every taskSetupSync, and at once after a change.
 func (t *taskManager) syncSetups(ctx context.Context) {
@@ -63,14 +115,14 @@ func (t *taskManager) syncSetup(ctx context.Context, ts *taskSource, su tasks.Se
 	declared := ts.declared
 	t.mu.Unlock()
 	if !declared {
-		if err := su.DeclareSetup(ctx, []tasks.SetupField{folderSetting}); err != nil {
+		if err := su.DeclareSetup(ctx, []tasks.SetupField{folderSetting, autoStartSetting, commentsSetting}); err != nil {
 			t.setupFailed(ts, err)
 			return
 		}
 		t.mu.Lock()
 		ts.declared = true
 		t.mu.Unlock()
-		log.Info("asked the task tracker for the folder of each project")
+		log.Info("asked the task tracker for the folder and switches of each project")
 	}
 	ps, err := su.ProjectSetups(ctx)
 	if err != nil {
@@ -80,9 +132,11 @@ func (t *taskManager) syncSetup(ctx context.Context, ts *taskSource, su tasks.Se
 	cfg := t.d.config()
 	machine := machineName(cfg)
 	dirs := map[string]string{}
+	vals := map[string]map[string]string{}
 	var views []*fleetv1.TaskProject
 	var ready []string
 	for _, p := range ps {
+		vals[p.Project] = p.Values
 		j := judgeSetup(&cfg, ts.conf(), p, machine)
 		if j.tracker {
 			v := &fleetv1.TaskProject{Key: p.Project, Path: j.dir, Adapter: ts.conf().Agent(config.TaskProject{}).Adapter, Error: j.problem, Tracker: true}
@@ -108,7 +162,7 @@ func (t *taskManager) syncSetup(ctx context.Context, ts *taskSource, su tasks.Se
 		log.Info("the task tracker's setup can be read again")
 	}
 	changed := !slices.Equal(slices.Sorted(maps.Keys(ts.setupDirs)), slices.Sorted(maps.Keys(dirs)))
-	ts.setupDirs, ts.setupViews, ts.setupErr = dirs, views, ""
+	ts.setupDirs, ts.setupViews, ts.setupErr, ts.setupVals = dirs, views, "", vals
 	t.mu.Unlock()
 	if changed {
 		if note := t.syncQueue(ctx, ts); note != "" {
@@ -213,6 +267,12 @@ func setupDirLocked(cfg *config.Config, ts *taskSource, m tasks.Message, project
 // were let go. They wait for an agent like received ones.
 func (t *taskManager) catchUp(ctx context.Context, ts *taskSource, su tasks.Setuper, key string) {
 	name := ts.conf().SourceName()
+	t.mu.Lock()
+	auto := autoStartLocked(ts, tasks.Message{}, key)
+	t.mu.Unlock()
+	if !auto {
+		return
+	}
 	keys, err := su.Unstarted(ctx, key)
 	if err != nil {
 		t.d.log.Warn("could not list the tickets assigned before a project was set up", "source", name, "project", key, "err", err)

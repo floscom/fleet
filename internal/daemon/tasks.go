@@ -103,13 +103,18 @@ type agentTask struct {
 	Keys  []string `json:"keys,omitempty"`
 	Title string   `json:"title,omitempty"`
 	URL   string   `json:"url,omitempty"`
+	// Linked: a session linked to the tickets by hand (fleet tasks link),
+	// not started for them. Active is the ticket linked last, when it is
+	// not Key (tasks_link.go).
+	Linked bool   `json:"linked,omitempty"`
+	Active string `json:"active,omitempty"`
 }
 
 func (t *agentTask) proto() *fleetv1.AgentTask {
 	if t == nil {
 		return nil
 	}
-	return &fleetv1.AgentTask{Source: t.Source, Kind: t.Kind, Key: t.Key, Keys: t.keys(), Title: t.Title, Url: t.URL}
+	return &fleetv1.AgentTask{Source: t.Source, Kind: t.Kind, Key: t.Key, Keys: t.keys(), Title: t.Title, Url: t.URL, Linked: t.Linked, Active: t.active()}
 }
 
 func (t *agentTask) keys() []string {
@@ -206,6 +211,13 @@ type taskSource struct {
 	lastPoll time.Time
 	beat     tasks.Presence
 	beatAt   time.Time
+	// beats are the last heartbeats of the sessions, by agent ID;
+	// sessionsOff until when the tracker gets one for the account instead
+	// (tasks_link.go).
+	beats       map[string]sessionBeat
+	sessionsOff time.Time
+	// setupVals are the setup values of the projects, by key, as last read.
+	setupVals map[string]map[string]string
 	// The setup on the tracker (tasks.Setuper, syncSetups): declared once
 	// fleet declared its settings since the source started; setupAt when
 	// the setup was last read, setupDue to read it at once, setupOff until
@@ -241,6 +253,11 @@ type taskManager struct {
 	checked map[string]time.Time
 	// startMu serializes starting agents for tickets.
 	startMu sync.Mutex
+	// dialogs are the dialogs of linked sessions put to people on their
+	// tickets, by pendingAsk ID; dialogAskIDs the IDs of the asks made for
+	// dialogs lately (tasks_link.go).
+	dialogs      map[string]*dialogAsk
+	dialogAskIDs []string
 }
 
 // newTaskManager sets up the sources of cfg.
@@ -293,7 +310,16 @@ func (t *taskManager) startSource(ctx context.Context, ts *taskSource) {
 	go func() {
 		defer t.wg.Done()
 		defer close(ts.done)
+		var inner sync.WaitGroup
+		if cr, ok := ts.src.(tasks.CommentReceiver); ok && ts.conf().CommentsWebhook != "" {
+			inner.Add(1)
+			go func() {
+				defer inner.Done()
+				t.receiveComments(sctx, ts, cr)
+			}()
+		}
 		t.receive(sctx, ts)
+		inner.Wait()
 	}()
 }
 
@@ -413,6 +439,11 @@ func (t *taskManager) run(ctx context.Context) {
 		t.startSource(ctx, ts)
 	}
 	t.mu.Unlock()
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.beatLoop(ctx)
+	}()
 	tick := time.NewTicker(taskTick)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -422,7 +453,6 @@ func (t *taskManager) run(ctx context.Context) {
 			t.renew(ctx)
 			t.startPending(ctx)
 			t.finish(ctx)
-			t.heartbeats(ctx)
 			t.closeDone(ctx)
 			t.syncSetups(ctx)
 		}
@@ -547,6 +577,13 @@ func (t *taskManager) take(ctx context.Context, ts *taskSource, m tasks.Message)
 		ReceiveCount: m.ReceiveCount, Prompt: m.Prompt, Route: m.Route, Local: m.Handle == "",
 	}
 	route := strings.TrimSpace(m.Route["folder"])
+	// Answers to the asks of dialogs go to their dialogs once t.mu is free.
+	var answered []dialogReply
+	defer func() {
+		for _, r := range answered {
+			t.answerDialog(r.d, r.ans)
+		}
+	}()
 	for _, ev := range m.Events {
 		if seenLocked(st, ev.ID) {
 			continue
@@ -558,6 +595,26 @@ func (t *taskManager) take(ctx context.Context, ts *taskSource, m tasks.Message)
 			continue
 		}
 		elog := log.With("issue", ev.Issue)
+		if ev.Ask != nil {
+			if d, known := t.dialogOfAskLocked(ev.Ask.ID); known {
+				// An ask fleet made for a session's dialog: the answer is
+				// the dialog's, never news.
+				if d != nil {
+					answered = append(answered, dialogReply{d, *ev.Ask})
+				}
+				markSeenLocked(st, ev.ID)
+				continue
+			}
+		}
+		if id := t.d.agents.taskAgent(name, ev.Issue); id != "" {
+			if err := t.d.agents.queueTaskNews(id, tasks.NewsMessage(ts.src, ev)); err != nil {
+				elog.Warn("could not queue task news for its agent", "agent", id, "err", err)
+			} else {
+				elog.Info("queued task news for its agent", "agent", id)
+			}
+			markSeenLocked(st, ev.ID)
+			continue
+		}
 		_, mapped := ts.conf().Project(ev.Project)
 		folder := route
 		if !mapped {
@@ -570,12 +627,8 @@ func (t *taskManager) take(ctx context.Context, ts *taskSource, m tasks.Message)
 			markSeenLocked(st, ev.ID)
 			continue
 		}
-		if id := t.d.agents.taskAgent(name, ev.Issue); id != "" {
-			if err := t.d.agents.queueTaskNews(id, tasks.NewsMessage(ts.src, ev)); err != nil {
-				elog.Warn("could not queue task news for its agent", "agent", id, "err", err)
-			} else {
-				elog.Info("queued task news for its agent", "agent", id)
-			}
+		if !mapped && route == "" && !autoStartLocked(ts, m, ev.Project) {
+			elog.Info("task in a project that starts no sessions by itself (its Start sessions setting is off); ignored", "project", ev.Project)
 			markSeenLocked(st, ev.ID)
 			continue
 		}
@@ -1002,48 +1055,6 @@ func (t *taskManager) ticketsDone(ctx context.Context, src tasks.Source, a taskI
 	return true
 }
 
-// heartbeats tells each tracker what its account's agents do.
-func (t *taskManager) heartbeats(ctx context.Context) {
-	now := time.Now()
-	for _, ts := range t.list() {
-		if ts.src == nil {
-			continue
-		}
-		p := t.d.agents.taskPresence(ts.conf().SourceName())
-		t.mu.Lock()
-		ready := ts.me != nil
-		changed := p != ts.beat
-		due := changed || p.State != tasks.Idle && now.Sub(ts.beatAt) >= taskBeat
-		// Nothing to say until an agent of the source did something.
-		if !ready || !due || ts.beatAt.IsZero() && p.State == tasks.Idle {
-			t.mu.Unlock()
-			continue
-		}
-		t.mu.Unlock()
-		if err := ts.src.Heartbeat(ctx, p); err != nil {
-			t.d.log.Debug("task heartbeat failed", "source", ts.conf().SourceName(), "err", err)
-			continue
-		}
-		t.mu.Lock()
-		ts.beat, ts.beatAt = p, now
-		t.mu.Unlock()
-	}
-}
-
-// goIdle tells the trackers the account stopped, as the daemon stops.
-func (t *taskManager) goIdle() {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, ts := range t.list() {
-		t.mu.Lock()
-		busy := ts.src != nil && !ts.beatAt.IsZero() && ts.beat.State != tasks.Idle
-		t.mu.Unlock()
-		if busy {
-			_ = ts.src.Heartbeat(ctx, tasks.Presence{State: tasks.Idle})
-		}
-	}
-}
-
 // listSources reports the sources for ListTaskSources.
 func (t *taskManager) listSources() []*fleetv1.TaskSource {
 	cfg := t.d.config()
@@ -1273,7 +1284,7 @@ func (m *manager) taskWorking(source string) int {
 	defer m.mu.Unlock()
 	n := 0
 	for _, a := range m.agents {
-		if a.Task != nil && a.Task.Source == source && taskBusy(a) {
+		if a.Task != nil && !a.Task.Linked && a.Task.Source == source && taskBusy(a) {
 			n++
 		}
 	}
@@ -1294,7 +1305,7 @@ func (m *manager) taskAgents() []taskIdler {
 	defer m.mu.Unlock()
 	var out []taskIdler
 	for _, a := range m.agents {
-		if a.Task != nil && a.live() {
+		if a.Task != nil && !a.Task.Linked && a.live() {
 			out = append(out, taskIdler{ID: a.ID, Source: a.Task.Source, Keys: slices.Clone(a.Task.keys()), Idle: taskIdle(a)})
 		}
 	}
@@ -1354,9 +1365,9 @@ func (m *manager) taskPresence(source string) tasks.Presence {
 	}
 	switch {
 	case work != nil:
-		return tasks.Presence{State: tasks.Working, Issue: work.Task.Key, Summary: work.StateDetail}
+		return tasks.Presence{State: tasks.Working, Issue: work.Task.active(), Summary: work.StateDetail}
 	case wait != nil:
-		return tasks.Presence{State: tasks.Waiting, Issue: wait.Task.Key, Summary: "waiting for input in fleet"}
+		return tasks.Presence{State: tasks.Waiting, Issue: wait.Task.active(), Summary: "waiting for input in fleet"}
 	}
 	return tasks.Presence{State: tasks.Idle}
 }

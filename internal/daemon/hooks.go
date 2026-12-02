@@ -56,10 +56,15 @@ func (m *manager) hook(ctx context.Context, ev *fleetv1.HookEvent) ([]byte, erro
 	// the same lock: whoever sees the agent's dialog sees it too.
 	m.mu.Lock()
 	var p *pendingAsk
+	var linked *agentTask
 	if a.live() {
 		switch {
 		case len(qs) > 0:
 			p = m.addAskLocked(a, upd.Subagent, upd.Call, qs, hev, asker)
+			if a.Task != nil {
+				task := *a.Task
+				linked = &task
+			}
 		case perm != nil:
 			p = m.addPermitLocked(a, upd.Subagent, upd.Call, perm, hev, permitter)
 		}
@@ -69,9 +74,14 @@ func (m *manager) hook(ctx context.Context, ev *fleetv1.HookEvent) ([]byte, erro
 		// requests are not.
 		m.changedLocked(a)
 	}
+	name := a.Name
 	m.mu.Unlock()
 	if p == nil {
 		return nil, nil
+	}
+	if linked != nil && m.d.tasks != nil {
+		// A session linked to a ticket: people on the ticket may answer.
+		m.d.tasks.dialogOpened(a.ID, name, p.id, *linked, qs)
 	}
 	return m.awaitAnswer(ctx, p), nil
 }

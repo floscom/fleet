@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 
 func newTasksCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "tasks",
-		Short: "Show the task trackers fleet takes work from",
+		Use:     "tasks",
+		Aliases: []string{"rome"},
+		Short:   "Show the task trackers fleet takes work from",
 		Long: `Task trackers ([[tasks]] in config.toml) give fleet work through their
 account's queue (Rome: a pull webhook, see fleet tasks setup). fleet takes
 the next batch only while fewer than max_agents of its agents are busy.
@@ -49,7 +51,12 @@ A tracker with agent setup (Rome) also asks its people for the folder of
 each project the account is a member of: a project set up there is worked
 in that folder (inside a root) unless config.toml maps it, and fleet tells
 the tracker per project whether it can work it. Tickets assigned while a
-project was not set up start once it is.`,
+project was not set up start once it is (with its Start sessions setting
+on: a project set up only there starts no sessions by itself otherwise).
+
+Sessions linked to a ticket (fleet tasks link, also fleet rome link) get a
+heartbeat each, their dialogs of questions put to people on the ticket,
+and (with comments_webhook) the comments people write on it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
@@ -181,7 +188,7 @@ the mapped ones (unless it carries every project).`,
 	setup.Flags().StringVar(&source, "source", "", "the [[tasks]] source, when there are several")
 	setup.Flags().Uint32Var(&quiet, "quiet", 0, "minutes without a new event before a batch goes out (0: Rome's default)")
 	setup.Flags().Uint32Var(&maxWait, "max", 0, "minutes a batch waits at most (0: Rome's default)")
-	cmd.AddCommand(start, setup, newTasksAddCmd(), newTasksRmCmd(), newTasksMapCmd(), newTasksUnmapCmd(), newTasksSetCmd())
+	cmd.AddCommand(start, setup, newTasksLinkCmd(), newTasksUnlinkCmd(), newTasksAddCmd(), newTasksRmCmd(), newTasksMapCmd(), newTasksUnmapCmd(), newTasksSetCmd())
 	return cmd
 }
 
@@ -196,4 +203,95 @@ func closeAfter(d time.Duration) string {
 		}
 	}
 	return s
+}
+
+// linkAgent is the agent link and unlink act on: --agent, else the agent
+// the command runs in.
+func linkAgent(agent string) (string, error) {
+	if agent != "" {
+		return agent, nil
+	}
+	if id := os.Getenv("FLEET_AGENT_ID"); id != "" {
+		return id, nil
+	}
+	return "", fmt.Errorf("name the agent with --agent: this shell is not a fleet session (FLEET_AGENT_ID is not set)")
+}
+
+func newTasksLinkCmd() *cobra.Command {
+	var source, agent string
+	cmd := &cobra.Command{
+		Use:   "link <ticket>",
+		Short: "Link this session to a ticket",
+		Long: `Link a fleet session to a ticket of a task tracker: the one this command
+runs in (FLEET_AGENT_ID), or --agent. While it is linked, fleet sends the
+tracker a heartbeat for the session (working, waiting for an answer,
+idle), puts the questions it asks in a dialog of choices to people on the
+ticket (the first answer, there or in the terminal, wins), and passes it
+the news on the ticket and, where the project switched it on, the comments
+people write. Linking again makes the new ticket the active one.
+Sessions fleet started for tickets are linked to them already. Also
+spelled fleet rome link.`,
+		Example: `  fleet rome link ROME-17
+  fleet tasks link ROME-17 --agent claude-rome-6`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := linkAgent(agent)
+			if err != nil {
+				return err
+			}
+			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
+				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				a, err := c.LinkTask(ctx, id, source, args[0], false)
+				if err != nil {
+					return err
+				}
+				t := a.GetTask()
+				fmt.Fprintf(cmd.OutOrStdout(), "%s is linked to %s", a.Name, t.GetActive())
+				if t.GetTitle() != "" && t.GetActive() == t.GetKey() {
+					fmt.Fprintf(cmd.OutOrStdout(), ": %s", t.GetTitle())
+				}
+				fmt.Fprintln(cmd.OutOrStdout())
+				return nil
+			})
+		},
+	}
+	cmd.Flags().StringVar(&source, "source", "", "the [[tasks]] source, when there are several")
+	cmd.Flags().StringVar(&agent, "agent", "", "the agent (id or name); default: the session this runs in")
+	return cmd
+}
+
+func newTasksUnlinkCmd() *cobra.Command {
+	var agent string
+	cmd := &cobra.Command{
+		Use:   "unlink",
+		Short: "Unlink this session from its ticket",
+		Long: `Unlink a fleet session from the ticket it was linked to: the one this
+command runs in (FLEET_AGENT_ID), or --agent. fleet tells the tracker the
+session is idle and stops its heartbeats. A session fleet started for
+tickets stays on those; only a ticket linked to it later is unlinked.
+Also spelled fleet rome unlink.`,
+		Example: `  fleet rome unlink`,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := linkAgent(agent)
+			if err != nil {
+				return err
+			}
+			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
+				a, err := c.LinkTask(ctx, id, "", "", true)
+				if err != nil {
+					return err
+				}
+				if t := a.GetTask(); t != nil {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s is back on %s\n", a.Name, t.GetActive())
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s is linked to no ticket\n", a.Name)
+				}
+				return nil
+			})
+		},
+	}
+	cmd.Flags().StringVar(&agent, "agent", "", "the agent (id or name); default: the session this runs in")
+	return cmd
 }
