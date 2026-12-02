@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -372,6 +373,25 @@ func TestSetup(t *testing.T) {
 	}
 	if !strings.Contains(st.Instructions, "@ada") || !strings.Contains(st.Instructions, "private agent of @flo") || strings.Contains(st.Instructions, "s3cr3t") {
 		t.Errorf("instructions = %s", st.Instructions)
+	}
+	// Sub-tasks are moved one by one, before the ticket: Rome cascades
+	// nothing over MCP or REST (KLIXT-13 went to review, its five
+	// sub-tasks stayed in Backlog).
+	for _, want := range []string{
+		"children in get_issue are its sub-tasks",
+		"move each one itself",
+		`Post its "started", "step_completed" and "finished" activity on the sub-task`,
+		"Cancelled only when a person decided so",
+		"only after its sub-tasks",
+	} {
+		if !strings.Contains(st.Instructions, want) {
+			t.Errorf("instructions lack %q:\n%s", want, st.Instructions)
+		}
+	}
+	for i := 1; i <= 7; i++ {
+		if !strings.Contains(st.Instructions, fmt.Sprintf("\n%d. ", i)) {
+			t.Errorf("instructions lack step %d", i)
+		}
 	}
 }
 
