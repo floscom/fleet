@@ -383,6 +383,9 @@ func TestSetup(t *testing.T) {
 		`Post its "started", "step_completed" and "finished" activity on the sub-task`,
 		"Cancelled only when a person decided so",
 		"only after its sub-tasks",
+		// A comment that says what to do gets a short answer.
+		`"[Rome]" messages`,
+		"answer in short with add_comment on the ticket it is on: their @handle",
 	} {
 		if !strings.Contains(st.Instructions, want) {
 			t.Errorf("instructions lack %q:\n%s", want, st.Instructions)
