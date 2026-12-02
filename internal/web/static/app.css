@@ -696,24 +696,44 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .more-row { padding: 6px 16px; font-size: 12px; color: var(--fg-3); }
 .side-empty { padding: 24px 18px; font-size: 13px; color: var(--fg-3); text-align: center; }
 
+/* The machines, one a line under a header that holds Teams and Settings.
+   The header folds the list away like an accordion (.shut); folded, it
+   keeps a dot for each machine. */
 .side-foot {
-  display: flex; align-items: center; gap: 4px;
-  padding: 8px 8px 8px;
+  padding: 4px 8px 8px;
   border-top: 1px solid var(--line);
   flex: none;
 }
-.devstrip {
-  flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 12px;
-  height: 36px; padding: 0 8px;
+.foot-h { display: flex; align-items: center; gap: 2px; padding-left: 2px; }
+.foot-title { flex: 1; min-width: 0; display: flex; }
+.foot-toggle { gap: 6px; }
+.foot-toggle .grp-count { margin-left: -1px; }
+.foot-dots { margin-left: 4px; opacity: 0; transition: opacity 0.18s var(--ease); }
+.side-foot.shut .foot-dots { opacity: 1; }
+.foot-body {
+  display: grid; grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s var(--ease);
+}
+.side-foot.shut .foot-body { grid-template-rows: 0fr; }
+.foot-clip { min-height: 0; overflow: hidden; }
+.foot-machines {
+  display: flex; flex-direction: column;
+  padding: 3px 0;
   border-radius: var(--r-md);
   font-size: 12.5px; color: var(--fg-2);
-  overflow: hidden;
+  transition: opacity 0.18s var(--ease);
 }
-@media (hover: hover) { .devstrip:hover { background: var(--bg-hover); } }
-.devstrip[aria-current="page"] { background: var(--bg-selected); color: var(--fg); }
-.dev { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.dev.off { color: var(--fg-3); }
+.side-foot.shut .foot-machines { opacity: 0; }
+@media (hover: hover) { .foot-machines:hover { background: var(--bg-hover); color: var(--fg); } }
+.foot-machines[aria-current="page"] { background: var(--bg-selected); color: var(--fg); }
+.fm { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; }
+.fm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm .meter-bar { width: 32px; height: 4px; flex: none; background: var(--bg-active); }
+.fm.off { color: var(--fg-3); }
+.fm-state { flex: none; font-size: 11.5px; }
+.fm-more { padding-left: 26px; color: var(--fg-3); }
+.fm-dots { display: flex; gap: 3px; flex: none; }
+.fm-dots .dot { width: 6px; height: 6px; }
 
 /* Phone list screen: header with device dots, a bar to start a session. */
 .devdots {
@@ -1743,7 +1763,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   :is(button:not(:disabled), select):active { scale: 0.96; }
   :is(a.row, a.attn-item, .file-row, .wf-agent, .step-row):active { opacity: 0.7; scale: 1; }
   /* Full-width rows light up, as native lists do, instead of shrinking. */
-  :is(.mi, .newbar button, .devstrip, .opt, .tab, .act-sum, .run-h, .frow):active { scale: 1; background: var(--bg-active); }
+  :is(.mi, .newbar button, .foot-machines, .opt, .tab, .act-sum, .run-h, .frow):active { scale: 1; background: var(--bg-active); }
 }
 
 /* ------------------------------------------------------------- status */
@@ -2189,7 +2209,7 @@ html, body { overscroll-behavior: none; }
 /* The app's chrome is no text to select, and a long press on a session
    opens no link preview. */
 :is(.side-head, .topbar, .insp-h, .row, .attn-item, .tab, .btn, .icon-btn, .cpick, .ctx-chip, .mi, .key, .send,
-  .start-btn, .stop-btn, .newbar, .seg, .act-sum, .step-row, .grp-h, .devstrip, .side-foot, .file-row, .tree-row, .recent-chip) {
+  .start-btn, .stop-btn, .newbar, .seg, .act-sum, .step-row, .grp-h, .foot-machines, .side-foot, .file-row, .tree-row, .recent-chip) {
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
 }

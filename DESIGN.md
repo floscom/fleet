@@ -48,8 +48,13 @@ component), `theme.js` (applies the theme before the first paint) and
   leads there, on phones a link in the amber "Needs you" card (the phone
   header has no room for another icon). The same card sits above the
   message box of the session that asks.
-  Devices holds machines (health, plan usage, folders) and paired apps;
-  everywhere else a machine is a dot with its name.
+  Devices holds machines (health, plan usage, folders) and paired apps.
+  The sidebar's foot lists the machines, one a line: dot, name, a small
+  load bar (orange past one task per CPU, red past 1.5), or why it is out
+  of reach; past four machines the last line counts the rest with their
+  dots. Its "Machines" header folds the list away like the folder groups
+  (kept per browser); folded, the header keeps a dot for each machine.
+  Everywhere else a machine is a dot with its name.
 
 ## Visual system
 

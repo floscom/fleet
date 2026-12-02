@@ -43,6 +43,7 @@
     collapsed: new Set(load('fleet.collapsed', [])),
     q: '', // the session search
     archivedOpen: false,
+    machinesOpen: load('fleet.machinesOpen', true), // the sidebar foot's machine list
     sideOff: false, // desktops: the sidebar is hidden
     drawer: false, // tablets: the sidebar drawer is open
   };
@@ -974,17 +975,67 @@
     return li;
   }
 
+  // The sidebar's foot lists the machines, one a line, FOOT_MAX at most
+  // (past that the last line counts the rest).
+  const FOOT_MAX = 4;
+  const FOOT_STATE = { checking: 'checking…', not_joined: 'not joined', unreachable: 'unreachable', nodash: 'no dashboard' };
+
+  // footMachine is one machine's line: its dot, its name (without
+  // ".local"), and how busy it is, or why it cannot be reached.
+  function footMachine(m) {
+    const up = hostUp(m.state);
+    const s = up && admin ? S.host.get(m.id === '' ? (S.server && S.server.id) : m.id) : null;
+    const say = [`${m.name}: ${MACHINE_STATE[m.state][1]}`];
+    let end = null;
+    if (s && s.cpus) {
+      const busy = (100 * s.load[0]) / s.cpus;
+      const level = busy >= 150 ? 'full' : busy >= 100 ? 'warn' : '';
+      const bar = h('span', 'meter-fill ' + level);
+      bar.style.width = Math.max(4, Math.min(100, busy)) + '%';
+      end = h('span', 'meter-bar', bar);
+      say.push(`load ${s.load[0].toFixed(2)} on ${s.cpus} CPUs (${Math.round(busy)}% busy)`);
+      if (s.memoryTotal) say.push(`memory ${Math.round((100 * (s.memoryTotal - s.memoryAvailable)) / s.memoryTotal)}% used`);
+    } else if (!up) {
+      end = h('span', 'fm-state', FOOT_STATE[m.state]);
+    }
+    return h('span', { class: 'fm' + (up ? '' : ' off'), title: say.join(' · ') },
+      h('span', MACHINE_STATE[m.state][0]), h('span', 'fm-name', m.name.replace(/\.local\.?$/i, '')), end);
+  }
+
   function renderSideFoot() {
     const ms = machines();
     const up = ms.filter((m) => hostUp(m.state)).length;
     const text = `Devices: ${up} of ${ms.length} machine${ms.length === 1 ? '' : 's'} online`;
     const foot = $('side-foot');
     if (foot) {
+      const shown = ms.length > FOOT_MAX ? ms.slice(0, FOOT_MAX - 1) : ms;
+      const open = U.machinesOpen;
+      const foldTitle = () => (U.machinesOpen ? 'Fold the machines away' : 'Show the machines');
+      // Folding changes classes in place, so the list slides; a render
+      // after it draws the same state.
+      const toggle = h('button', { type: 'button', class: 'grp-toggle foot-toggle', 'aria-expanded': String(open), 'aria-controls': 'foot-body', onclick: () => {
+        U.machinesOpen = !U.machinesOpen;
+        save('fleet.machinesOpen', U.machinesOpen);
+        foot.classList.toggle('shut', !U.machinesOpen);
+        toggle.setAttribute('aria-expanded', String(U.machinesOpen));
+        body.inert = !U.machinesOpen;
+        toggle.title = foldTitle();
+      } }, icon('chevron-down'), 'Machines', h('span', 'grp-count', `${up}/${ms.length}`),
+      h('span', { class: 'fm-dots foot-dots', 'aria-hidden': 'true' }, ms.slice(0, 8).map((m) => h('span', MACHINE_STATE[m.state][0]))));
+      toggle.title = foldTitle();
+      const body = h('div', { class: 'foot-body', id: 'foot-body' }, h('div', 'foot-clip',
+        h('a', { class: 'foot-machines', href: '#/devices', 'aria-current': U.view === 'devices' ? 'page' : null, 'aria-label': text, title: 'Devices' },
+          shown.map(footMachine),
+          shown.length < ms.length ? h('span', 'fm fm-more', h('span', 'fm-name', `${ms.length - shown.length} more`),
+            h('span', 'fm-dots', ms.slice(shown.length, shown.length + 8).map((m) => h('span', MACHINE_STATE[m.state][0])))) : null)));
+      body.inert = !open;
+      foot.classList.toggle('shut', !open);
       fill(foot,
-        h('a', { class: 'devstrip', href: '#/devices', 'aria-current': U.view === 'devices' ? 'page' : null, 'aria-label': text, title: 'Devices' },
-          ms.map((m) => h('span', { class: 'dev' + (hostUp(m.state) ? '' : ' off'), title: `${m.name}: ${MACHINE_STATE[m.state][1]}` }, h('span', MACHINE_STATE[m.state][0]), m.name))),
-        h('a', { class: 'icon-btn', href: '#/teams', 'aria-label': 'Teams', title: 'Teams', 'aria-current': U.view === 'teams' ? 'page' : null }, icon('users')),
-        iconBtn('settings', 'Settings', openSettings));
+        h('div', 'foot-h',
+          h('div', 'foot-title', toggle),
+          h('a', { class: 'icon-btn', href: '#/teams', 'aria-label': 'Teams', title: 'Teams', 'aria-current': U.view === 'teams' ? 'page' : null }, icon('users')),
+          iconBtn('settings', 'Settings', openSettings)),
+        body);
     }
     const dots = $('side-dots');
     if (dots) {
@@ -8291,8 +8342,9 @@
   // ---------------------------------------------------------------- devices
   //
   // The fleet's machines (how each is doing, its agent CLIs and their plan
-  // usage, its folders) and the apps paired with this one. Everywhere else a
-  // machine is a dot with its name.
+  // usage, its folders) and the apps paired with this one. The sidebar's
+  // foot has each machine's dot, name and load; elsewhere a machine is a
+  // dot with its name.
 
   const rootsUI = { q: new Map(), all: new Set(), confirm: '' }; // per machine: filter, all shown; root awaiting removal
   let joinCmd = '';
@@ -9793,6 +9845,7 @@
       ]);
     }));
     usageBusy = false;
+    renderSideFoot();
     if (U.view === 'devices') renderDevices();
     scheduleUsage(USAGE_POLL_MS);
   }
