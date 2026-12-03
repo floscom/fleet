@@ -1296,12 +1296,12 @@
 
   // mi is a menu item: o.icon, o.logo or o.custom first, o.label with
   // o.sub under it, o.right or o.kbd at the end; o.checked makes it one of
-  // a choice.
+  // a choice, or with o.toggle a switch on its own.
   function mi(o) {
     const radio = o.checked !== undefined;
     const b = h('button', {
       type: 'button', class: 'mi' + (o.danger ? ' danger' : '') + (o.cls ? ' ' + o.cls : ''),
-      role: radio ? 'menuitemradio' : 'menuitem', 'aria-checked': radio ? String(!!o.checked) : null,
+      role: o.toggle ? 'menuitemcheckbox' : radio ? 'menuitemradio' : 'menuitem', 'aria-checked': radio ? String(!!o.checked) : null,
       'aria-disabled': o.disabled ? 'true' : null, title: o.title || null,
     },
     o.icon ? icon(o.icon) : o.logo ? logo(o.logo) : o.custom || null,
@@ -3310,18 +3310,70 @@
     }));
   }
 
+  // moreBtn is the "+" of a message box's toolbar on phones, where the row
+  // has no room for every button: those marked .not-phone are under it,
+  // as the menu items items(close) gives.
+  function moreBtn(items) {
+    const b = h('button', { type: 'button', class: 'cpick icon-only more-btn', 'aria-label': 'Attach and more', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('plus'));
+    b.addEventListener('click', () => openMenu(b, (el, close) => el.append(...items(close).filter(Boolean)), { label: 'Attach and more' }));
+    return b;
+  }
+
+  // fitBar: a toolbar too narrow for the pickers' names (one is cut short)
+  // is .tight, where the effort picker shows its bars and not its name, so
+  // the model's name gets the room. The effort's name stays in the
+  // picker's label, title and menu. Widths to the fraction of a pixel: the
+  // ellipsis shows for a cut that scrollWidth and clientWidth round away.
+  function fitBar(bar) {
+    bar.classList.remove('tight');
+    const text = document.createRange();
+    const cut = [...bar.querySelectorAll('.cpick .lbl')].some((l) => {
+      if (!l.clientWidth) return false;
+      text.selectNodeContents(l);
+      return text.getBoundingClientRect().width > l.getBoundingClientRect().width + 0.01;
+    });
+    bar.classList.toggle('tight', cut);
+  }
+
+  // watchBar fits bar again, in the next frame, whenever it or one of its
+  // buttons changes size (a button shows or hides, the phone turns) or a
+  // name in it changes: under .tight a new effort name resizes nothing.
+  function watchBar(bar) {
+    let raf = 0;
+    const later = () => {
+      if (!raf) raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (bar.isConnected) fitBar(bar);
+      });
+    };
+    const ro = new ResizeObserver(later);
+    ro.observe(bar);
+    for (const c of bar.children) ro.observe(c);
+    new MutationObserver(later).observe(bar, { childList: true, subtree: true, characterData: true });
+    return bar;
+  }
+
   function chatComposer() {
     const ta = h('textarea', { id: 'chat-input', rows: 1, spellcheck: 'true' });
     ta.value = loadDraft(chat.host, chat.id);
     const thumbs = h('div', 'attach-list');
     const file = h('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
-    const attach = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Attach images or files', title: 'Attach images or files (or paste, or drop them)', onclick: () => file.click() }, icon('clip'));
-    const secretBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Share a secret', onclick: openChatSecret }, icon('key'));
+    const attach = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Attach images or files', title: 'Attach images or files (or paste, or drop them)', onclick: () => file.click() }, icon('clip'));
+    const secretBtn = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Share a secret', onclick: openChatSecret }, icon('key'));
     const modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatModelMenu(ev.currentTarget) });
     const effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatEffortMenu(ev.currentTarget) });
-    const keysBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Terminal keys', title: 'Keys for the agent’s own dialogs', 'aria-pressed': 'false', onclick: () => { chat.keys = !chat.keys; renderKeys(); api_.update(); } }, icon('keyboard'));
+    const keysBtn = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Terminal keys', title: 'Keys for the agent’s own dialogs', 'aria-pressed': 'false', onclick: () => { chat.keys = !chat.keys; renderKeys(); api_.update(); } }, icon('keyboard'));
+    // Phones: attaching, a secret and the terminal keys under one "+".
+    const more = moreBtn((close) => {
+      const shared = ((chat.agent || {}).secrets || []).length;
+      return [
+        mi({ icon: 'clip', label: 'Attach images or files', disabled: attach.disabled, onSelect: () => { close(); file.click(); } }),
+        mi({ icon: 'key', label: 'Share a secret', sub: 'Such as an API key' + (shared ? ` · ${shared} shared` : ''), disabled: secretBtn.disabled, onSelect: () => { close(); openChatSecret(); } }),
+        keysBtn.hidden ? null : mi({ icon: 'keyboard', label: 'Terminal keys', sub: 'Keys for the agent’s own dialogs', toggle: true, checked: keysBtn.getAttribute('aria-pressed') === 'true', onSelect: () => { close(); keysBtn.click(); } }),
+      ];
+    });
     const stop = h('button', { type: 'button', class: 'stop-btn', 'aria-label': 'Stop', title: 'Interrupt the agent’s turn, as Esc in its terminal (Ctrl+C)', onclick: interruptChat }, icon('stop'), h('span', 'stop-lbl', 'Stop'));
-    const queueBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Queue', onclick: queueMessage }, icon('queue'));
+    const queueBtn = h('button', { type: 'button', class: 'cpick icon-only queue-btn', 'aria-label': 'Queue', onclick: queueMessage }, icon('queue'));
     const send = h('button', { type: 'submit', class: 'send', 'aria-label': 'Send' }, icon('arrow-up'));
     const { host: draftHost, id: draftId } = chat;
     const mic = micButton(ta, (text) => {
@@ -3331,7 +3383,7 @@
     }, () => chatLive() && (chat.agent || {}).adapter !== 'shell');
     const prog = sendBar();
     const form = h('form', { class: 'composer', novalidate: true },
-      prog.el, thumbs, ta, h('div', 'ctoolbar', attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, mic.el, send), file);
+      prog.el, thumbs, ta, watchBar(h('div', 'ctoolbar', more, attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, mic.el, send)), file);
 
     const fit = () => {
       ta.style.height = 'auto';
@@ -3399,6 +3451,7 @@
         const shared = (a.secrets || []).length;
         secretBtn.title = `Share a secret, such as an API key: ${short} gets it as a file, the chat only its name` + (shared ? ` · ${shared} shared` : '');
         secretBtn.classList.toggle('has', shared > 0);
+        more.classList.toggle('has', shared > 0);
         stop.hidden = !chatBusy();
         stop.disabled = chat.interrupting;
         queueBtn.hidden = !live || shell;
@@ -3407,6 +3460,7 @@
           : `Queue it: sent once ${short} is done${keyboard() ? ` (${MAC ? '⌥' : 'Alt+'}Enter)` : ''}`;
         keysBtn.hidden = shell || !live;
         keysBtn.setAttribute('aria-pressed', String(chat.keys || dialogShown()));
+        more.disabled = attach.disabled && secretBtn.disabled && keysBtn.hidden;
         syncMic(mic);
         send.disabled = !live || shell || chat.sending || (!ta.value.trim() && !chat.images.length && !chat.videos.length && !chat.secrets.length);
         // model and effort
@@ -7471,8 +7525,10 @@
     if (p) {
       fill(N.modelBtn, h('span', 'lbl', p.model ? p.model.label : 'Default model'), icon('chevron-down', 'chev'));
       N.modelBtn.setAttribute('aria-label', 'Model: ' + (p.model ? p.model.label : 'the CLI’s default'));
+      N.modelBtn.title = N.modelBtn.getAttribute('aria-label');
       fill(N.effortBtn, effortBars(p.effort ? effortLevel(p.effort.id, p.ad.efforts) : 0), h('span', 'lbl', p.effort ? p.effort.label : 'Default effort'), icon('chevron-down', 'chev'));
       N.effortBtn.setAttribute('aria-label', 'Effort: ' + (p.effort ? p.effort.label : 'the CLI’s default'));
+      N.effortBtn.title = N.effortBtn.getAttribute('aria-label'); // its name, when .tight shows only its bars
     }
     // A shell takes no prompt and no images: its terminal takes the typing.
     const shell = launch.adapter === 'shell';
@@ -7482,6 +7538,7 @@
     N.attach.disabled = launch.busy || shell;
     N.attach.title = launchImages() || !launch.adapter ? 'Attach images or files (or paste, or drop them)' : `Attach files (${launch.adapter} takes no images at start: they go as files)`;
     N.secret.disabled = launch.busy;
+    N.more.disabled = N.attach.disabled && N.secret.disabled;
     syncMic(N.mic);
     N.secret.title = shell ? 'Share a secret, such as an API key: a file the shell finds in $FLEET_SECRETS'
       : `Share a secret, such as an API key: ${AGENT_NAMES[launch.adapter] || 'the agent'} gets it as a file, the chat only its name`;
@@ -8178,8 +8235,17 @@
     N.ctx = h('div', 'ctx');
     N.thumbs = h('div', 'attach-list');
     N.file = h('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
-    N.attach = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Attach images or files', onclick: () => N.file.click() }, icon('clip'));
-    N.secret = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Share a secret', onclick: openLaunchSecret }, icon('key'));
+    N.attach = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Attach images or files', onclick: () => N.file.click() }, icon('clip'));
+    N.secret = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Share a secret', onclick: openLaunchSecret }, icon('key'));
+    // Phones: attaching and a secret under one "+".
+    N.more = moreBtn((close) => {
+      const shell = launch.adapter === 'shell';
+      const images = shell || launchImages() || !launch.adapter;
+      return [
+        mi({ icon: 'clip', label: images ? 'Attach images or files' : 'Attach files', sub: shell ? 'A shell takes no files at start' : images ? null : `${AGENT_NAMES[launch.adapter] || launch.adapter} takes no images at start: they go as files`, disabled: N.attach.disabled, onSelect: () => { close(); N.file.click(); } }),
+        mi({ icon: 'key', label: 'Share a secret', sub: 'Such as an API key', disabled: N.secret.disabled, onSelect: () => { close(); openLaunchSecret(); } }),
+      ];
+    });
     N.agentBtn = h('button', { type: 'button', class: 'cpick agent', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => agentMenu(ev.currentTarget) });
     N.modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchModelMenu(ev.currentTarget) });
     N.effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchEffortMenu(ev.currentTarget) });
@@ -8197,7 +8263,7 @@
     N.prog = sendBar();
     N.recent = h('div', 'recent');
     const form = h('form', { class: 'composer', novalidate: true, onsubmit: (ev) => startSession(ev) },
-      N.ctx, N.prog.el, N.thumbs, N.ta, h('div', 'ctoolbar', N.attach, N.secret, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.mic.el, N.start), N.file);
+      N.ctx, N.prog.el, N.thumbs, N.ta, watchBar(h('div', 'ctoolbar', N.more, N.attach, N.secret, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.mic.el, N.start)), N.file);
     N.root = h('div', 'view',
       lead || small() ? h('div', 'topbar', lead, h('h1', null, 'New session')) : null,
       h('div', 'newv', h('div', 'newv-in',

@@ -1138,6 +1138,12 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .cpick .i { width: 16px; height: 16px; }
 .cpick.icon-only { width: 34px; padding: 0; justify-content: center; }
 .cpick .lbl { overflow: hidden; text-overflow: ellipsis; }
+/* The "+" that holds the buttons a phone's row has no room for. */
+.cpick.more-btn { display: none; }
+/* A row too narrow for the pickers' names (fitBar): the effort picker shows
+   its bars and not its name. */
+.ctoolbar.tight .cpick.effort .lbl { display: none; }
+.ctoolbar.tight .cpick.effort .effort-bars { display: inline-flex; }
 /* The microphone: red while it records, with the time; a spinner while the
    words come back. */
 .cpick.mic-btn.rec { width: auto; padding: 0 10px 0 9px; background: var(--red-soft); color: var(--red); }
@@ -1280,6 +1286,12 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   .composer textarea { font-size: 16px; }
   .cpick { height: 40px; padding: 0 9px; font-size: 14px; }
   .cpick.icon-only { width: 40px; }
+  .cpick.more-btn { display: inline-flex; }
+  /* Queue shows once there is something to queue, and hides as it is
+     tapped: next to the spacer, so no button slides under the finger. */
+  .cpick.queue-btn:disabled { display: none; }
+  .ctoolbar > .stop-btn, .ctoolbar > .queue-btn ~ * { order: 1; }
+  .ctoolbar > .stop-btn { flex: none; }
   .cpick .chev, .cpick .effort-bars, .cpick.model .logo, .cpick.agent .lbl { display: none; }
   .cpick.agent { width: 40px; padding: 0; justify-content: center; }
   .cpick.agent .logo { width: 19px; height: 19px; }

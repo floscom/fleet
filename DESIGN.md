@@ -80,6 +80,10 @@ component), `theme.js` (applies the theme before the first paint) and
   context row (machine, folder, checkout, options). Pickers are menus on
   desktop and bottom sheets on phones. `@name` in its prompt lists roots
   in a popup under the prompt (on phones too: the prompt keeps the focus).
+  On phones attach, secret and terminal keys sit under one "+", and queue
+  shows only once there is something to queue. A toolbar too narrow for
+  the pickers' names (any width) shows the effort as bars only; the
+  model's name is cut last.
 - Agent activity: tool calls between two replies fold into one line
   ("Read 4 files, searched twice, ran 2 commands · 38s"), open while the
   agent works.
