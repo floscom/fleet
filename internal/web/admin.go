@@ -293,6 +293,7 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("POST /api/agents/{id}/queue", s.apiQueue)
 	admin.HandleFunc("POST /api/agents/{id}/merge", s.apiMerge)
 	admin.HandleFunc("POST /api/pulls/refresh", s.apiRefreshPulls)
+	admin.HandleFunc("POST /api/transcribe", s.apiTranscribe)
 	admin.HandleFunc("GET /api/agents/{id}/pull", s.apiPullDetail)
 	admin.HandleFunc("POST /api/agents/{id}/git", s.apiGit)
 	admin.HandleFunc("POST /api/agents/{id}/stop", s.apiStopAgent)
@@ -339,7 +340,8 @@ func (s *Server) apiHandler() http.Handler {
 				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]bool{"admin": token || peer})
+			// speech: this machine transcribes (POST /api/transcribe).
+			writeJSON(w, http.StatusOK, map[string]bool{"admin": token || peer, "speech": (token || peer) && s.opts.Speech.Endpoint != ""})
 		case token:
 			browser.ServeHTTP(w, r)
 		case peer:

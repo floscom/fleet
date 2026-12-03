@@ -35,6 +35,9 @@ machines on the same LAN start, watch, stop and type into them.
 - **Secrets as files** — hand an agent an API key or a credentials file
   from the dashboard or `fleet secret`: it gets a file on its machine and
   the path, its chat only the name; the file is deleted when it ends.
+- **Speech input** — dictate into any message box: the dashboard records,
+  a speech-to-text service on your own machines turns it into text at the
+  cursor.
 - **GitHub integration** — start a project straight from one of your
   GitHub repositories (cloned with the machine's `gh` into its work
   folder), and list and merge the pull requests agents open, from the CLI
@@ -446,6 +449,12 @@ docker = "docker"                # the docker CLI
 [limits]
 auto_resume = true               # resume them once the limit resets (default true)
 message = "continue"             # what is typed into the session to resume it
+
+# Speech to text behind the dashboard's microphone button (see "Speech
+# input"). Without it the button uses another machine of the fleet that has it.
+[speech]
+endpoint = "http://127.0.0.1:8970/v1"   # base URL of an API like OpenAI's
+model = ""                              # sent as the request's model; "" sends none
 ```
 
 The daemon reads `config.toml` at startup. Changes made through the CLI
@@ -887,6 +896,37 @@ like the rest of `~/.fleet`. And from the dashboard the value crosses the
 network like every admin request: plain HTTP (see
 [Security model](#security-model)).
 
+### Speech input
+
+The microphone button in a session's message box (and in the New session
+box) turns speech into text: click it, speak, click it again, and the
+words go in at the cursor, to read over before you send them. A
+recording ends by itself after 10 minutes, and when you open another
+session meanwhile, the words go into the draft of the one you left.
+
+The browser records (WebM/Opus; MP4 in Safari) and sends the audio to its
+dashboard's daemon, which hands it to the speech-to-text service of
+`[speech]` in its `config.toml`: any service with OpenAI's transcription
+API (`POST <endpoint>/audio/transcriptions`, the audio as the multipart
+`file`, the reply's `text`), such as a Whisper or Parakeet model behind an
+OpenAI-style server. fleet sends no API key, so it is meant for a service
+of your own:
+
+```toml
+[speech]
+endpoint = "http://127.0.0.1:8970/v1"
+```
+
+One machine with a service is enough: the dashboards of the others send
+the audio to it ([Several machines](#several-machines-one-dashboard)),
+and the button shows wherever this machine or a joined one has a service.
+The daemon keeps no audio and logs neither it nor the text.
+
+Browsers give the microphone only to **HTTPS** pages (or localhost), as
+with [notifications](#notifications): open the dashboard over HTTPS, e.g.
+through `tailscale serve`. Between machines the audio travels like every
+forwarded request: signed, over plain HTTP.
+
 ## Several machines, one dashboard
 
 Machines holding the same **fleet key** manage and run each other's
@@ -912,8 +952,8 @@ How it works: the browser only ever talks to the dashboard it opened. That
 daemon asks another one for a nonce and signs the request with the fleet
 key (HMAC over the target's server id, the nonce, method, path and body) —
 the key itself never crosses the network, and a signature is only good for
-one request to one daemon. Only folder listings, adding/removing roots and
-the session routes are forwarded.
+one request to one daemon. Only folder listings, adding/removing roots,
+the session routes and speech to text are forwarded.
 
 - The key lives in `~/.fleet/fleet-key` (0600); `fleet web --rotate`
   doesn't change it. For a new key, delete the file, run `fleet web`

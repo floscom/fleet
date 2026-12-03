@@ -792,6 +792,9 @@ func bodyLimit(path string) int64 {
 	if strings.HasSuffix(path, "/input") || strings.HasSuffix(path, "/agents") {
 		return maxInputBody
 	}
+	if strings.HasSuffix(path, "/transcribe") {
+		return maxSpeech
+	}
 	return maxBody
 }
 

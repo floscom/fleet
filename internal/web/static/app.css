@@ -1138,6 +1138,12 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .cpick .i { width: 16px; height: 16px; }
 .cpick.icon-only { width: 34px; padding: 0; justify-content: center; }
 .cpick .lbl { overflow: hidden; text-overflow: ellipsis; }
+/* The microphone: red while it records, with the time; a spinner while the
+   words come back. */
+.cpick.mic-btn.rec { width: auto; padding: 0 10px 0 9px; background: var(--red-soft); color: var(--red); }
+@media (hover: hover) { .cpick.mic-btn.rec:hover { background: var(--red-soft); color: var(--red); } }
+.mic-btn.rec .i { animation: pulse 1.4s ease-in-out infinite; }
+.mic-time { font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
 .send {
   width: 34px; height: 34px; flex: none;

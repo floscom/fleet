@@ -82,6 +82,22 @@ type Config struct {
 	Limits LimitsConfig `toml:"limits,omitempty"`
 	// Tasks are the task trackers fleet takes work from ([[tasks]]).
 	Tasks []TaskSource `toml:"tasks,omitempty"`
+	// Speech is the speech-to-text service behind the dashboard's
+	// microphone button ([speech]).
+	Speech SpeechConfig `toml:"speech,omitempty"`
+}
+
+// SpeechConfig is the [speech] table: a speech-to-text service with
+// OpenAI's transcription API (POST <endpoint>/audio/transcriptions) that
+// turns what is said into the dashboard's message boxes into text.
+type SpeechConfig struct {
+	// Endpoint is the API's base URL, e.g. "http://127.0.0.1:8970/v1".
+	// Empty: this machine has none, and the dashboard uses another
+	// machine's of the fleet, if one has it.
+	Endpoint string `toml:"endpoint,omitempty"`
+	// Model is sent as the request's model. Empty sends none: a service
+	// with one model needs none.
+	Model string `toml:"model,omitempty"`
 }
 
 // DefaultResumeMessage is what is typed into a session to resume it once

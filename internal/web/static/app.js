@@ -678,13 +678,16 @@
 
   async function checkHost(id) {
     let state;
+    let speaks = false;
     try {
       const r = await api('GET', `/api/hosts/${encodeURIComponent(id)}/session`);
       state = r && r.admin ? 'joined' : 'not_joined';
+      speaks = !!(r && r.speech);
     } catch (e) {
       state = e.notJoined ? 'not_joined' : 'unreachable';
     }
     setHostState(id, state);
+    setSpeech(id, speaks);
     return state;
   }
 
@@ -1521,6 +1524,7 @@
       setToken(r.token);
       closeDialog();
       setAdmin(true);
+      checkSession(false); // what the daemon offers this browser now, as speech to text
       toast('This browser can now manage the fleet');
     };
     const where = (S.server && (S.server.hostname || S.server.name)) || 'the server';
@@ -3319,9 +3323,15 @@
     const stop = h('button', { type: 'button', class: 'stop-btn', 'aria-label': 'Stop', title: 'Interrupt the agent’s turn, as Esc in its terminal (Ctrl+C)', onclick: interruptChat }, icon('stop'), h('span', 'stop-lbl', 'Stop'));
     const queueBtn = h('button', { type: 'button', class: 'cpick icon-only', 'aria-label': 'Queue', onclick: queueMessage }, icon('queue'));
     const send = h('button', { type: 'submit', class: 'send', 'aria-label': 'Send' }, icon('arrow-up'));
+    const { host: draftHost, id: draftId } = chat;
+    const mic = micButton(ta, (text) => {
+      saveDraft(draftHost, draftId, joinDraft(loadDraft(draftHost, draftId), text));
+      const a = findAgent(draftHost, draftId);
+      return a ? `“${label(a)}”` : 'the session you left';
+    }, () => chatLive() && (chat.agent || {}).adapter !== 'shell');
     const prog = sendBar();
     const form = h('form', { class: 'composer', novalidate: true },
-      prog.el, thumbs, ta, h('div', 'ctoolbar', attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, send), file);
+      prog.el, thumbs, ta, h('div', 'ctoolbar', attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, mic.el, send), file);
 
     const fit = () => {
       ta.style.height = 'auto';
@@ -3368,7 +3378,7 @@
     });
 
     const api_ = {
-      el: form, ta, fit, progress: prog.set,
+      el: form, ta, fit, mic, progress: prog.set,
       paint() {
         renderThumbs(thumbs, chat.images, chat.videos, chat.secrets);
         api_.update();
@@ -3397,6 +3407,7 @@
           : `Queue it: sent once ${short} is done${keyboard() ? ` (${MAC ? '⌥' : 'Alt+'}Enter)` : ''}`;
         keysBtn.hidden = shell || !live;
         keysBtn.setAttribute('aria-pressed', String(chat.keys || dialogShown()));
+        syncMic(mic);
         send.disabled = !live || shell || chat.sending || (!ta.value.trim() && !chat.images.length && !chat.videos.length && !chat.secrets.length);
         // model and effort
         const m = chat.model;
@@ -4125,6 +4136,215 @@
     v.barEl.style.width = (v.error ? 0 : after ? 100 : pct) + '%';
     v.barEl.parentNode?.classList.toggle('wait', after);
   }
+
+  // ----------------------------------------------------------------- speech
+  //
+  // The microphone button of the message boxes: it records what is said
+  // and puts it in as text at the cursor. The audio goes to a machine whose
+  // daemon has a speech service ([speech] in its config.toml), this one
+  // first; each machine's session check tells whether it has one.
+
+  const speech = { hosts: new Map(), rec: null }; // hosts: server id ('' here) -> has a service
+  const SPEECH_MAX_MS = 10 * 60 * 1000; // a recording ends itself after 10 minutes
+  // Asked for in this order: Chrome and Firefox record WebM, Safari MP4.
+  const SPEECH_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
+
+  // setSpeech notes whether machine id has a speech service.
+  function setSpeech(id, on) {
+    if (speech.hosts.get(id) === on) return;
+    speech.hosts.set(id, on);
+    paintMics();
+  }
+
+  // speechHost is the machine that turns speech into text: this one if it
+  // can, else a joined one that can; null if none can.
+  function speechHost() {
+    if (speech.hosts.get('')) return '';
+    for (const [id, on] of speech.hosts) if (id && on && hostStates.get(id) === 'joined') return id;
+    return null;
+  }
+
+  // micButton makes the microphone button of a message box: text goes in at
+  // ta's cursor, or to keep(text) (it returns where it went) when the box
+  // has gone by then; usable() tells whether the box takes text now.
+  function micButton(ta, keep, usable) {
+    const el = h('button', { type: 'button', class: 'cpick icon-only mic-btn' });
+    const m = { el, ta, keep, usable };
+    el.addEventListener('click', () => (speech.rec && speech.rec.mic === m ? stopDictation() : startDictation(m)));
+    paintMic(m, '');
+    return m;
+  }
+
+  // syncMic shows a microphone button while some machine can transcribe and
+  // its box takes text, and always while it records.
+  function syncMic(m) {
+    if (!m) return;
+    const host = speechHost();
+    m.el.hidden = !(speech.rec && speech.rec.mic === m) && (host === null || !m.usable());
+    if (!m.el.classList.contains('rec') && !m.el.classList.contains('busy')) {
+      m.el.title = 'Dictate: speak, then click again to put it in as text' + (host === null ? '' : ` (speech to text on ${hostName(host)})`);
+    }
+  }
+
+  function paintMics() {
+    if (C.comp) syncMic(C.comp.mic);
+    syncMic(N.mic);
+  }
+
+  // paintMic draws state: '' (idle), 'starting' (waiting for the
+  // microphone), 'rec' (recording for ms), 'busy' (turning it into text).
+  function paintMic(m, state, ms) {
+    const b = m.el;
+    b.classList.toggle('rec', state === 'rec' || state === 'starting');
+    b.classList.toggle('busy', state === 'busy');
+    b.disabled = state === 'busy';
+    b.setAttribute('aria-pressed', String(state === 'rec' || state === 'starting'));
+    const label = state === 'rec' || state === 'starting' ? 'Stop dictating' : state === 'busy' ? 'Turning speech into text' : 'Dictate';
+    b.setAttribute('aria-label', label);
+    b.title = state === 'starting' ? 'Waiting for the microphone · click to cancel'
+      : state === 'rec' ? 'Recording · click to stop: the text goes in at the cursor'
+        : state === 'busy' ? 'Turning speech into text…' : ''; // idle: syncMic names the machine
+    const secs = Math.floor((ms || 0) / 1000);
+    fill(b, state === 'busy' ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon('mic'),
+      state === 'rec' ? h('span', { class: 'mic-time', 'aria-hidden': 'true' }, `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`) : null);
+    syncMic(m);
+  }
+
+  async function startDictation(m) {
+    if (speech.rec) stopDictation(); // one at a time: another box's recording ends, into its box
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      toast('The browser gives the microphone only to HTTPS pages (or localhost): open the dashboard over HTTPS, as through `tailscale serve`', 'warn');
+      return;
+    }
+    const rec = { mic: m, chunks: [], stream: null, recorder: null, started: 0, timer: 0, cancel: false };
+    speech.rec = rec;
+    paintMic(m, 'starting');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      if (speech.rec === rec) speech.rec = null;
+      paintMic(m, '');
+      const name = e && e.name;
+      toast(name === 'NotAllowedError' ? 'The microphone is blocked: allow it for this page in the browser'
+        : name === 'NotFoundError' ? 'No microphone found'
+          : 'The microphone did not start: ' + ((e && e.message) || e), 'warn');
+      return;
+    }
+    if (speech.rec !== rec) { // cancelled while the browser asked
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const type = SPEECH_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 48000 });
+    } catch {
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch (e) {
+        stream.getTracks().forEach((t) => t.stop());
+        speech.rec = null;
+        paintMic(m, '');
+        toast('This browser cannot record: ' + ((e && e.message) || e), 'warn');
+        return;
+      }
+    }
+    Object.assign(rec, { stream, recorder, started: Date.now() });
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size) rec.chunks.push(ev.data);
+    };
+    recorder.onstop = () => finishDictation(rec);
+    recorder.start();
+    // A box that goes (another chat opened) or hides ends its recording.
+    rec.timer = setInterval(() => {
+      const ms = Date.now() - rec.started;
+      if (ms >= SPEECH_MAX_MS || !m.el.isConnected) stopDictation();
+      else paintMic(m, 'rec', ms);
+    }, 250);
+    paintMic(m, 'rec', 0);
+  }
+
+  // stopDictation ends the recording: into text, or dropped if cancel.
+  function stopDictation(cancel) {
+    const rec = speech.rec;
+    if (!rec) return;
+    speech.rec = null;
+    rec.cancel = !!cancel;
+    clearInterval(rec.timer);
+    if (rec.recorder && rec.recorder.state !== 'inactive') {
+      rec.ms = Date.now() - rec.started;
+      paintMic(rec.mic, cancel ? '' : 'busy');
+      rec.recorder.stop(); // the last data, then finishDictation
+    } else {
+      paintMic(rec.mic, ''); // still waiting for the microphone: startDictation lets it go
+    }
+  }
+
+  async function finishDictation(rec) {
+    rec.stream.getTracks().forEach((t) => t.stop());
+    const m = rec.mic;
+    if (speech.rec === rec) { // it stopped by itself: the microphone went away
+      speech.rec = null;
+      clearInterval(rec.timer);
+      rec.ms = Date.now() - rec.started;
+    }
+    if (rec.cancel || rec.ms < 400 || !rec.chunks.length) {
+      paintMic(m, '');
+      return;
+    }
+    const audio = new Blob(rec.chunks, { type: (rec.recorder.mimeType || rec.chunks[0].type || 'audio/webm') });
+    let text;
+    try {
+      text = await transcribe(audio);
+    } catch (e) {
+      paintMic(m, '');
+      toast('Speech to text failed: ' + e.message, 'error');
+      return;
+    }
+    paintMic(m, '');
+    if (!text) toast('No words heard', 'warn');
+    else putSpeech(m, text);
+  }
+
+  // transcribe turns audio into text on the machine that can, and tries a
+  // second time when the way there or the service broke off.
+  async function transcribe(audio) {
+    const host = speechHost();
+    if (host === null) throw new Error('no machine of the fleet has a speech service now');
+    const path = (host ? `/api/hosts/${encodeURIComponent(host)}/transcribe` : '/api/transcribe') +
+      // The type goes in the URL too: a body passed on to another machine loses its own.
+      '?type=' + encodeURIComponent(audio.type);
+    for (let n = 1; ; n++) {
+      try {
+        const r = await api('POST', path, audio);
+        return ((r && r.text) || '').trim();
+      } catch (e) {
+        if (n > 1 || ![0, 502, 503, 504].includes(e.status)) throw e;
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }
+    }
+  }
+
+  // putSpeech puts dictated text in at the cursor, spaced from the words
+  // around it; a box that is gone keeps it in its draft.
+  function putSpeech(m, text) {
+    const ta = m.ta;
+    if (!ta.isConnected) {
+      toast(`The dictated text went into the draft of ${m.keep(text)}`);
+      return;
+    }
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(end);
+    ta.setRangeText((before && !/\s$/.test(before) ? ' ' : '') + text + (after && !/^\s/.test(after) ? ' ' : ''), start, end, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!touch()) ta.focus();
+  }
+
+  // joinDraft adds dictated text to the end of a draft.
+  const joinDraft = (draft, text) => (draft.trim() ? draft.replace(/\s+$/, '') + ' ' + text : text);
 
   // ---------------------------------------------------------------- secrets
   //
@@ -7262,6 +7482,7 @@
     N.attach.disabled = launch.busy || shell;
     N.attach.title = launchImages() || !launch.adapter ? 'Attach images or files (or paste, or drop them)' : `Attach files (${launch.adapter} takes no images at start: they go as files)`;
     N.secret.disabled = launch.busy;
+    syncMic(N.mic);
     N.secret.title = shell ? 'Share a secret, such as an API key: a file the shell finds in $FLEET_SECRETS'
       : `Share a secret, such as an API key: ${AGENT_NAMES[launch.adapter] || 'the agent'} gets it as a file, the chat only its name`;
     renderThumbs(N.thumbs, launch.images, launch.videos, launch.secrets);
@@ -7963,6 +8184,10 @@
     N.modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchModelMenu(ev.currentTarget) });
     N.effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchEffortMenu(ev.currentTarget) });
     N.start = h('button', { type: 'submit', class: 'start-btn' }, 'Start');
+    N.mic = micButton(N.ta, (text) => {
+      save('fleet.launch.prompt', joinDraft(load('fleet.launch.prompt', '') || '', text));
+      return 'the new session';
+    }, () => launch.adapter !== 'shell');
     keyTap(N.start, () => {
       if (N.start.disabled) return false;
       N.start.click();
@@ -7972,7 +8197,7 @@
     N.prog = sendBar();
     N.recent = h('div', 'recent');
     const form = h('form', { class: 'composer', novalidate: true, onsubmit: (ev) => startSession(ev) },
-      N.ctx, N.prog.el, N.thumbs, N.ta, h('div', 'ctoolbar', N.attach, N.secret, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.start), N.file);
+      N.ctx, N.prog.el, N.thumbs, N.ta, h('div', 'ctoolbar', N.attach, N.secret, N.agentBtn, N.modelBtn, N.effortBtn, h('span', 'grow'), N.mic.el, N.start), N.file);
     N.root = h('div', 'view',
       lead || small() ? h('div', 'topbar', lead, h('h1', null, 'New session')) : null,
       h('div', 'newv', h('div', 'newv-in',
@@ -10167,13 +10392,17 @@
   }
 
   // api calls the admin API and returns the decoded JSON reply (null for
-  // 204). Failures throw an APIError carrying the server's message.
+  // 204). Failures throw an APIError carrying the server's message. A Blob
+  // body goes as it is, any other as JSON.
   async function api(method, path, body) {
     const headers = {};
     const token = getToken();
     if (token) headers.Authorization = 'Bearer ' + token;
     const init = { method, headers, cache: 'no-store', credentials: 'omit' };
-    if (body !== undefined) {
+    if (body instanceof Blob) {
+      headers['Content-Type'] = body.type || 'application/octet-stream';
+      init.body = body;
+    } else if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
@@ -10240,6 +10469,8 @@
       S.update.clear();
       S.peerRoots.clear();
       S.peerWork.clear();
+      stopDictation(true);
+      speech.hosts.clear();
     } else if (dialogShows('unlock')) closeDialog();
     syncPush();
     tryOpenPending();
@@ -10274,6 +10505,7 @@
       return; // daemon unreachable: keep the token, the next hello retries
     }
     if (s && s.admin) {
+      setSpeech('', !!s.speech);
       setAdmin(true);
       if (fromLink) toast('This browser can now manage the fleet');
       return;

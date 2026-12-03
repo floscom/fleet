@@ -204,7 +204,10 @@ type Options struct {
 	Skills *skills.Store
 	// Teams is this daemon's membership in teams (teams.go). Nil has none.
 	Teams *gateway.Gateway
-	Log   *slog.Logger
+	// Speech is the speech-to-text service behind the dashboard's
+	// microphone button (speech.go). Its zero value has none.
+	Speech Speech
+	Log    *slog.Logger
 	// Browse defaults to discovery.BrowseAll on this dashboard's port and
 	// the default one. Tests replace it.
 	Browse BrowseFunc
