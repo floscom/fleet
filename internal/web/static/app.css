@@ -1044,7 +1044,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .bars .done { background: var(--green); }
 .bars .running { background: var(--violet-dot); animation: pulse 1.4s ease-in-out infinite; }
 .bars .failed { background: var(--red); }
-.wf-agents { list-style: none; border-top: 1px solid var(--line-soft); padding: 4px 6px; }
+.wf-agents { list-style: none; border-top: 1px solid var(--line-soft); padding: 4px 6px; container-type: inline-size; }
 .wf-agent {
   display: flex; align-items: center; gap: 9px;
   width: 100%; min-height: 32px; padding: 5px 8px;
@@ -1054,8 +1054,19 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 @media (hover: hover) { .wf-agent:hover { background: var(--bg-hover); } }
 .wf-agent .spin { color: var(--violet-dot); }
 .wf-agent .ok-ic { width: 15px; height: 15px; color: var(--green); stroke-width: 2.2; }
-.wf-agent .name { font-family: var(--mono); color: var(--fg); flex: none; }
-.wf-agent .what { min-width: 0; flex: 1; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Name and activity share a line; a long name gives way (ellipsis), never the time or the chevron. */
+.wf-agent .txt { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 9px; }
+.wf-agent .name { font-family: var(--mono); color: var(--fg); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-agent .what { min-width: 0; flex: 1 1 0; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-agent > .num { flex: none; white-space: nowrap; }
+.wf-agent > .i, .wf-agent > .spin { flex: none; }
+.wf-agent > .spin { margin: 0 2px; } /* as wide as the 15px check, so every name starts in one column */
+/* Narrow (phone, side panel): the activity goes under the name. */
+@container (max-width: 520px) {
+  .wf-agent .txt { flex-direction: column; align-items: stretch; gap: 1px; }
+  .wf-agent .txt > * { flex: none; }
+  .wf-agent .what { font-size: 12px; }
+}
 .wf-agent .what b { font-family: var(--mono); font-weight: 500; color: var(--blue); }
 .wf-agent .chev { width: 14px; height: 14px; color: var(--fg-3); }
 .wf-foot {

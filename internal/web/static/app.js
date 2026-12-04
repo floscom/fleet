@@ -6334,8 +6334,9 @@
   function wfAgentBtn(run, a) {
     return h('button', { type: 'button', class: 'wf-agent', onclick: () => openSub(run.id, a.id), 'aria-label': `${a.label || a.id}, ${a.status}. Open its conversation` },
       a.status === 'running' ? h('span', 'spin') : a.status === 'failed' ? icon('alert', 'bad-ic') : icon('check', 'ok-ic'),
-      h('span', 'name', a.label || a.id),
-      h('span', 'what', a.status === 'running' ? [a.tool ? h('b', null, a.tool + ' ') : null, a.activity || 'starting…'] : `${a.toolUses} tool calls · ${fmtTokens(a.tokens)} tokens`),
+      h('span', 'txt',
+        h('span', 'name', a.label || a.id),
+        h('span', 'what', a.status === 'running' ? [a.tool ? h('b', null, a.tool + ' ') : null, a.activity || 'starting…'] : `${a.toolUses} tool calls · ${fmtTokens(a.tokens)} tokens`)),
       elapsed(a.startedMs, a.status === 'running' ? 0 : a.updatedMs, 'muted num'),
       icon('chevron-right', 'chev'));
   }
