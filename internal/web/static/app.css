@@ -630,7 +630,20 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   font-size: 12.5px; color: var(--fg-3);
 }
 .row-sub > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.row-sub .host { flex: none; color: var(--fg-2); }
+/* The machine a session runs on, first on its line. */
+.row-sub .host-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  flex: none; max-width: 55%;
+  height: 18px; padding: 0 7px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line-ctl);
+  background: var(--bg-raised);
+  color: var(--fg-2);
+  font-size: 11px; font-weight: 600; line-height: 1;
+}
+.host-pill .i { flex: none; width: 11px; height: 11px; stroke-width: 2; color: var(--fg-3); }
+.host-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.row.done .host-pill { opacity: 0.7; }
 .row-sub .t-needs_input, .row-sub .t-starting, .row-sub .t-limit, .row-sub .t-failed { flex: none; }
 .row-sub .t-needs_input { color: var(--amber); font-weight: 500; }
 .row-sub .t-working, .row-sub .t-starting { color: var(--blue); }
@@ -775,6 +788,8 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   .row-name { font-size: 15.5px; }
   .row-time { font-size: 13px; }
   .row-sub { font-size: 14px; margin-top: 3px; }
+  .row-sub .host-pill { height: 21px; padding: 0 8px 0 6px; font-size: 12.5px; }
+  .host-pill .i { width: 13px; height: 13px; }
   .row-note { font-size: 13px; }
   .grp-toggle { font-size: 13px; }
   .grp-add { opacity: 1; width: 40px; height: 36px; }

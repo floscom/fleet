@@ -898,11 +898,19 @@
     return h('span', { class: 'av', 'aria-hidden': 'true' }, logo(a.adapter), badge);
   }
 
+  // hostPill names the machine a session runs on. It is on every row
+  // once the fleet has more than one machine, this one's rows too, and
+  // left out when the sessions are grouped by machine: the group says it.
+  function hostPill(host) {
+    if (U.groupBy === 'machine' || (!host && pickerHosts().length < 2)) return null;
+    const name = hostName(host);
+    return h('span', { class: 'host-pill', title: `On ${name}` }, icon('server'), h('span', null, name.replace(/\.local\.?$/i, '')));
+  }
+
   // subLine says in a few words what is going on in session a of host.
   function subLine(a, host) {
     const k = stateKey(a);
-    const out = [];
-    if (host && U.groupBy !== 'machine') out.push(h('span', 'host', hostName(host) + ' ·'));
+    const out = [hostPill(host)];
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
     if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
