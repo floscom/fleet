@@ -1,6 +1,6 @@
 ---
 name: fleet-handover
-description: Hand work over to another agent of the fleet, or ask it something, with `fleet msg`, take its reply, and answer a handover you received yourself. Use when part of a task belongs in another folder or repo than yours (the API changed here and the website must follow), when the user says "hand this over", "tell/ask the agent in <folder>", "let the <project> agent do it" or "start an agent in X for this", when independent work should run in parallel in another agent, when another machine needs a file you made (`fleet cp`), and whenever a `<fleet-message>` arrives in your session.
+description: Hand work over to another agent of the fleet, or ask it something, with `fleet msg`, take its reply, and answer a handover you received yourself. Use when part of a task belongs in another folder or repo than yours (the API changed here and the website must follow), when the user says "hand this over", "tell/ask the agent in <folder>", "let the <project> agent do it" or "start an agent in X for this", when independent work should run in parallel in another agent, when work or a file you made belongs on another machine of the fleet (`fleet msg --machine`, `fleet cp`), and whenever a `<fleet-message>` arrives in your session.
 ---
 
 # Handing work over in fleet
@@ -152,12 +152,16 @@ It arrives as `<fleet-message reply-to="<id>" from="<agent>">...`.
 
 - Same machine: name absolute paths in the message; the receiver reads
   them directly.
-- Another machine: `fleet machines` lists them;
-  `fleet cp <file>... <machine> [--to '~/dir']` sends files there and prints
+- Another machine: `fleet machines` lists them.
+  `fleet msg --machine <machine> <agent or folder> ...` reaches an agent
+  there, with everything above working the same: the reply comes back into
+  your session, `--wait`, `--new` and `--no-reply` work. Name the folder as
+  it is on that machine: an absolute path, `'~/...'` (quoted, for its home
+  there), `root:path` or a root's name; a relative path won't do.
+- `fleet cp <file>... <machine> [--to '~/dir']` sends files there and prints
   where each landed (never replacing a file). Put that path in your message.
-- `fleet msg` reaches agents on this machine only.
-  `fleet -H <machine> msg <folder> "..." --wait` reaches an agent there, but
-  as a person: only `--wait` gets the reply back to you.
+- A message from another machine says so: `machine="<name>"` in its tag.
+  To write back to its sender, add `--machine <name>`.
 
 ## Limits
 

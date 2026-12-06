@@ -1307,6 +1307,12 @@ message BusMessage {
   // The receiver's answer, once ANSWERED; empty when its turn ended
   // without text.
   string reply = 14;
+  // For a message to an agent on another fleet machine: that machine's
+  // name (to and to_name are the receiver there, to empty).
+  string to_machine = 15;
+  // For a message from an agent on another fleet machine: that machine's
+  // name (from is empty, from_name the sender there).
+  string from_machine = 16;
 }
 
 enum BusMessageState {
@@ -1344,6 +1350,14 @@ message SendMessageRequest {
   bool new_agent = 5;
   // Want no reply.
   bool no_reply = 6;
+  // Another fleet machine to send the message to: its name, host name or
+  // id, as `fleet machines` lists them. The message goes to that
+  // machine's daemon over the link between the fleet's dashboards (signed
+  // with the fleet key), which delivers it there as if sent there; `to`
+  // and `start` name the receiver on that machine (an absolute_path may
+  // start with "~/", its home there). The reply comes back to this daemon
+  // and goes on as a local one's does. Empty: this machine.
+  string machine = 7;
 }
 message SendMessageResponse {
   BusMessage message = 1;

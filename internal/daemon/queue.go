@@ -156,6 +156,7 @@ func (m *manager) queueLoop(ctx context.Context) {
 		}
 		m.checkMessages(ctx)
 		m.sendQueued(ctx)
+		m.tellOrigins(ctx)
 	}
 }
 

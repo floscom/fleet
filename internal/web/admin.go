@@ -301,6 +301,8 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("GET /api/skills/{name}", s.apiSkill)
 	admin.HandleFunc("POST /api/skills/sync", s.apiSkillSync)
 	admin.HandleFunc("GET /api/workflows", s.apiWorkflows)
+	admin.HandleFunc("POST /api/messages", s.apiReceiveMessage)
+	admin.HandleFunc("POST /api/messages/{id}/state", s.apiMessageState)
 	admin.HandleFunc("GET /api/agents/{id}/workflows", s.apiAgentWorkflows)
 	admin.HandleFunc("GET /api/agents/{id}/workflows/{run}/agents/{sub}/chat", s.apiWorkflowChat)
 	admin.HandleFunc("GET /api/agents/{id}/workflows/{run}/agents/{sub}/image", s.apiWorkflowImage)

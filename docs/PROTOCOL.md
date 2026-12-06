@@ -1079,7 +1079,7 @@ effort the adapter does not offer);
   a bad name, an empty or too large value, a name twice, too many
   secrets, the agent is not running); `NOT_FOUND`.
 
-**`SendMessageRequest{from, to, text, start, new_agent, no_reply}` → `SendMessageResponse{message, agent}`**
+**`SendMessageRequest{from, to, text, start, new_agent, no_reply, machine}` → `SendMessageResponse{message, agent}`**
 
 - Agents message each other through the daemon (`fleet msg`). `from` is
   the sending agent's id (`FLEET_AGENT_ID` in its session), empty for a
@@ -1108,6 +1108,25 @@ effort the adapter does not offer);
   with none, a sending agent gets it as a queued message (`reply`) typed
   in as `<fleet-message reply-to="…" from="<receiver>">`, a failure with
   `failed="true"`. Replies are never answered in turn.
+- `machine` sends the message to an agent on another machine of the
+  fleet, named as `fleet machines` lists it (its name, host name or id).
+  `to` and `start` then name the receiver there; an `absolute_path` may
+  start with `~/` for the home there. The daemon hands the message to that
+  machine's daemon over the dashboards' link, signed with the fleet key
+  (`POST /api/messages`, signed requests only), and keeps it too, with
+  `to` empty, `to_name` the receiver there and `to_machine` that machine's
+  name; `agent` in the response is the receiver there. That daemon
+  delivers it as one sent there (`from` empty, `from_name` the sender,
+  `from_machine` this machine's name; the wrapper gets
+  `machine="<sender's machine>"`) and tells this one each change of its
+  state (`POST /api/messages/<id here>/state`, retried with a growing
+  pause while it cannot), so the reply goes to waiting clients or the
+  sender's session as a local one does, wrapped with
+  `machine="<receiver's machine>"`. An agent started there for the
+  message counts the sender's depth. Errors there come back with that
+  machine's name in front; `NOT_FOUND` also for an unknown machine,
+  `INVALID_ARGUMENT` for this machine itself, `ADAPTER_UNAVAILABLE` when
+  this machine's dashboard is off or the other is out of reach.
 - Transcript parsers turn a `<fleet-message>` user turn into a `message`
   chat entry from the sender (`id` the message id; `text` "Reply" or
   "Failed" for replies), or a `user` entry for one a person sent.

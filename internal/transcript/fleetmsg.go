@@ -20,7 +20,10 @@ type FleetMessage struct {
 	// From is the sending agent's name, "" for a person; Folder where it
 	// works.
 	From, Folder string
-	Text         string
+	// Machine is the fleet machine From works on, when that is another
+	// one than the receiver's.
+	Machine string
+	Text    string
 	// NoReply: the sender wants no reply.
 	NoReply bool
 	// Failed marks a reply that says the message failed (Text says why).
@@ -42,6 +45,7 @@ func (m FleetMessage) String() string {
 	attr("reply-to", m.ReplyTo)
 	attr("from", m.From)
 	attr("folder", m.Folder)
+	attr("machine", m.Machine)
 	if m.NoReply {
 		attr("no-reply", "true")
 	}
@@ -55,7 +59,11 @@ func (m FleetMessage) String() string {
 
 // note tells the model what the message is and what becomes of its answer.
 func (m FleetMessage) note() string {
-	write := `To write to it, run: fleet msg ` + m.From + ` "<text>"`
+	to := m.From
+	if m.Machine != "" {
+		to = "--machine " + m.Machine + " " + m.From
+	}
+	write := `To write to it, run: fleet msg ` + to + ` "<text>"`
 	switch {
 	case m.ReplyTo != "" && m.Failed:
 		return "Your fleet message " + m.ReplyTo + " to " + m.From + " got no answer: see above."
@@ -65,6 +73,9 @@ func (m FleetMessage) note() string {
 		return "This message came through fleet's command line. When you end this turn, your last answer goes back as the reply."
 	}
 	who := "This message is from " + m.From + ", a fleet agent"
+	if m.Machine != "" {
+		who += " on the machine " + m.Machine
+	}
 	if m.Folder != "" {
 		who += " working in " + m.Folder
 	}
@@ -106,6 +117,8 @@ func ParseFleetMessage(s string) (FleetMessage, bool) {
 			m.From = v
 		case "folder":
 			m.Folder = v
+		case "machine":
+			m.Machine = v
 		case "no-reply":
 			m.NoReply = v == "true"
 		case "failed":
@@ -113,6 +126,15 @@ func ParseFleetMessage(s string) (FleetMessage, bool) {
 		}
 	}
 	return m, true
+}
+
+// Sender names who sent the message: From, with its machine when that is
+// another one.
+func (m FleetMessage) Sender() string {
+	if m.Machine == "" || m.From == "" {
+		return m.From
+	}
+	return m.From + " on " + m.Machine
 }
 
 // FleetEntry maps the text of a user turn that is a fleet message: a
@@ -128,7 +150,7 @@ func FleetEntry(s string) (Entry, bool) {
 	if m.From == "" {
 		return Entry{Kind: User, ID: m.ID, Text: text}, true
 	}
-	e := Entry{Kind: Message, ID: m.ID, Name: m.From, Output: Clip(m.Text, MaxOutput)}
+	e := Entry{Kind: Message, ID: m.ID, Name: m.Sender(), Output: Clip(m.Text, MaxOutput)}
 	switch {
 	case m.ReplyTo != "" && m.Failed:
 		e.ID, e.Text, e.Error = m.ReplyTo, "Failed", true

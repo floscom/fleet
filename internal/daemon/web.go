@@ -308,3 +308,12 @@ func webError(err error) error {
 	}
 	return err
 }
+
+func (s *webSource) ReceiveMessage(ctx context.Context, m web.RemoteMessage) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
+	b, a, err := s.d.agents.receiveMessage(ctx, m)
+	return b, a, webError(err)
+}
+
+func (s *webSource) MessageState(st web.RemoteState) error {
+	return webError(s.d.agents.messageState(st))
+}

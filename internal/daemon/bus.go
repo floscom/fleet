@@ -12,6 +12,12 @@ package daemon
 // into the sender's session through its queue. A reply is never answered
 // in turn, so two agents cannot keep each other busy; agents started for
 // messages may start others only maxBusDepth deep.
+//
+// A message to an agent on another fleet machine (SendMessageRequest.
+// machine) goes to that machine's daemon over the dashboards' link
+// (web/messages.go), which delivers it as its own and tells this daemon
+// what becomes of it (tellOrigins -> messageState): both keep the message,
+// each under its own id. Its reply then goes on here as a local one's.
 
 import (
 	"context"
@@ -21,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,6 +40,7 @@ import (
 	"fleet/internal/adapter"
 	"fleet/internal/config"
 	"fleet/internal/transcript"
+	"fleet/internal/web"
 )
 
 // Variables for tests.
@@ -46,6 +54,10 @@ var (
 	// answer must stay done before that counts as its answer: a new agent
 	// can look idle for a moment before its first turn starts.
 	busEmpty = 30 * time.Second
+	// busRetell is how long after a failed try the daemon of another
+	// machine is told a message's state again, doubling up to busRetellMax.
+	busRetell    = 30 * time.Second
+	busRetellMax = 10 * time.Minute
 )
 
 const (
@@ -93,6 +105,24 @@ type busMsg struct {
 	// ReplySent: the reply (or the failure) reached a waiting client or
 	// was queued for the sender.
 	ReplySent bool `json:"reply_sent,omitempty"`
+
+	// A message to an agent on another fleet machine: ToMachine is that
+	// machine's daemon id, ToMachineName its name, RemoteID the message's
+	// id there. To is "" then, ToName the receiver there.
+	ToMachine     string `json:"to_machine,omitempty"`
+	ToMachineName string `json:"to_machine_name,omitempty"`
+	RemoteID      string `json:"remote_id,omitempty"`
+	// A message from an agent on another fleet machine: Origin is that
+	// machine's daemon id, FromMachine its name, OriginID the message's id
+	// there. From is "" then, FromName the sender there. Told is the state
+	// that daemon was last told (tellOrigins).
+	Origin      string                  `json:"origin,omitempty"`
+	FromMachine string                  `json:"from_machine,omitempty"`
+	OriginID    string                  `json:"origin_id,omitempty"`
+	Told        fleetv1.BusMessageState `json:"told,omitempty"`
+	// tellAfter is when to try telling it again after tellTries failed.
+	tellAfter time.Time
+	tellTries int
 }
 
 func (b *busMsg) done() bool { return b.State == busAnswered || b.State == busFailed }
@@ -102,24 +132,35 @@ func (b *busMsg) proto() *fleetv1.BusMessage {
 		Id: b.ID, From: b.From, FromName: b.FromName, To: b.To, ToName: b.ToName, Text: b.Text,
 		State: b.State, StateDetail: b.Detail, Started: b.Started, NoReply: b.NoReply,
 		CreatedAtMs: b.CreatedAtMs, DeliveredAtMs: b.DeliveredAtMs, AnsweredAtMs: b.AnsweredAtMs, Reply: b.Reply,
+		ToMachine: b.ToMachineName, FromMachine: b.FromMachine,
 	}
+}
+
+// sender names who sent b, with the machine when it is another one.
+func (b *busMsg) sender() string {
+	return transcript.FleetMessage{From: b.FromName, Machine: b.FromMachine}.Sender()
+}
+
+// receiver names who b went to, with the machine when it is another one.
+func (b *busMsg) receiver() string {
+	return transcript.FleetMessage{From: b.ToName, Machine: b.ToMachineName}.Sender()
 }
 
 // request is the message as typed into the receiver's session.
 func (b *busMsg) request() string {
-	return transcript.FleetMessage{ID: b.ID, From: b.FromName, Folder: b.FromFolder, Text: b.Text, NoReply: b.NoReply}.String()
+	return transcript.FleetMessage{ID: b.ID, From: b.FromName, Folder: b.FromFolder, Machine: b.FromMachine, Text: b.Text, NoReply: b.NoReply}.String()
 }
 
 // reply is the answer (or the failure) as typed into the sender's session.
 func (b *busMsg) reply() string {
 	if b.State == busFailed {
-		return transcript.FleetMessage{ReplyTo: b.ID, From: b.ToName, Text: b.Detail, Failed: true}.String()
+		return transcript.FleetMessage{ReplyTo: b.ID, From: b.ToName, Machine: b.ToMachineName, Text: b.Detail, Failed: true}.String()
 	}
 	text := b.Reply
 	if strings.TrimSpace(text) == "" {
-		text = "(" + b.ToName + " ended its turn without an answer.)"
+		text = "(" + b.receiver() + " ended its turn without an answer.)"
 	}
-	return transcript.FleetMessage{ReplyTo: b.ID, From: b.ToName, Text: text}.String()
+	return transcript.FleetMessage{ReplyTo: b.ID, From: b.ToName, Machine: b.ToMachineName, Text: text}.String()
 }
 
 // busWaiter is a client waiting for a message's reply.
@@ -144,8 +185,9 @@ func (m *manager) loadBus() error {
 	}
 	for _, b := range list {
 		// A message whose receiver was being started when the daemon
-		// stopped has none.
-		if b.ID != "" && b.To != "" {
+		// stopped has none; one to another machine has its id there once
+		// that machine took it.
+		if b.ID != "" && (b.To != "" || b.ToMachine != "" && (b.RemoteID != "" || b.done())) {
 			m.bus[b.ID] = b
 		}
 	}
@@ -203,33 +245,66 @@ func (m *manager) newBusIDLocked() string {
 
 // sendMessage handles a SendMessageRequest.
 func (m *manager) sendMessage(ctx context.Context, req *fleetv1.SendMessageRequest) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
-	text := strings.TrimSpace(req.GetText())
-	switch {
-	case text == "":
-		return nil, nil, errf(codeInvalid, "the message is empty")
-	case !utf8.ValidString(text):
-		return nil, nil, errf(codeInvalid, "the message is not valid UTF-8")
-	case utf8.RuneCountInString(text) > maxQueued:
-		return nil, nil, errf(codeInvalid, "the message is %d characters long, at most %d can be sent", utf8.RuneCountInString(text), maxQueued)
+	text, err := messageText(req.GetText())
+	if err != nil {
+		return nil, nil, err
 	}
 	start := &fleetv1.RunAgentRequest{}
 	if req.GetStart() != nil {
 		start = cloneRunRequest(req.GetStart())
 	}
-	cfg := m.d.config()
-
 	m.mu.Lock()
 	b := &busMsg{Text: text, NoReply: req.GetNoReply(), CreatedAtMs: time.Now().UnixMilli()}
-	var from *agentRec
+	var s sender
 	if id := req.GetFrom(); id != "" {
-		if from = m.agents[id]; from == nil || !from.live() {
+		from := m.agents[id]
+		if from == nil || !from.live() {
 			m.mu.Unlock()
 			return nil, nil, errf(codeNotFound, "no running agent %q sends this message (FLEET_AGENT_ID)", id)
 		}
 		b.From, b.FromName, b.FromFolder = from.ID, from.Name, from.Path
+		s = sender{rec: from, name: from.Name, depth: from.Depth, adapter: from.Adapter}
 	}
+	m.mu.Unlock()
+	if req.GetMachine() != "" {
+		return m.sendRemote(ctx, b, s, req.GetMachine(), req.GetTo(), start, req.GetNewAgent())
+	}
+	return m.route(ctx, b, s, req.GetTo(), start, req.GetNewAgent())
+}
+
+// messageText checks a message's text and returns it trimmed.
+func messageText(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	switch {
+	case text == "":
+		return "", errf(codeInvalid, "the message is empty")
+	case !utf8.ValidString(text):
+		return "", errf(codeInvalid, "the message is not valid UTF-8")
+	case utf8.RuneCountInString(text) > maxQueued:
+		return "", errf(codeInvalid, "the message is %d characters long, at most %d can be sent", utf8.RuneCountInString(text), maxQueued)
+	}
+	return text, nil
+}
+
+// sender is who sends a message.
+type sender struct {
+	// rec is the sending agent when it runs on this machine.
+	rec *agentRec
+	// name is the sending agent's name, "" for a person; depth how deep
+	// it was started for messages, adapter its agent CLI.
+	name    string
+	depth   int
+	adapter string
+}
+
+// route delivers b to the agent ref names (an id or name; a root's name
+// is that root's folder), else to the agent working in the folder in
+// start, or to one started there for it.
+func (m *manager) route(ctx context.Context, b *busMsg, s sender, ref string, start *fleetv1.RunAgentRequest, newAgent bool) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
+	cfg := m.d.config()
 	var to *agentRec
-	if ref := req.GetTo(); ref != "" {
+	if ref != "" {
+		m.mu.Lock()
 		a := m.findLocked(ref)
 		switch {
 		case a != nil && a.live():
@@ -243,9 +318,8 @@ func (m *manager) sendMessage(ctx context.Context, req *fleetv1.SendMessageReque
 			m.mu.Unlock()
 			return nil, nil, errf(codeNotFound, "no running agent and no root named %q", ref)
 		}
+		m.mu.Unlock()
 	}
-	m.mu.Unlock()
-
 	if to == nil {
 		if start.GetRoot() == "" && start.GetAbsolutePath() == "" {
 			return nil, nil, errf(codeInvalid, "an agent or a folder to send the message to is required")
@@ -254,19 +328,234 @@ func (m *manager) sendMessage(ctx context.Context, req *fleetv1.SendMessageReque
 		if err != nil {
 			return nil, nil, resolveErr(err)
 		}
-		if !req.GetNewAgent() {
-			if to, err = m.agentIn(dir, from); err != nil {
+		if !newAgent {
+			if to, err = m.agentIn(dir, s.rec); err != nil {
 				return nil, nil, err
 			}
 		}
 		if to == nil {
-			return m.startFor(ctx, b, from, start)
+			return m.startFor(ctx, b, s, start)
 		}
 	}
-	if from != nil && to.ID == from.ID {
-		return nil, nil, errf(codeInvalid, "%s cannot send a message to itself", from.Name)
+	if s.rec != nil && to.ID == s.rec.ID {
+		return nil, nil, errf(codeInvalid, "%s cannot send a message to itself", s.rec.Name)
 	}
 	return m.queueFor(b, to)
+}
+
+// sendRemote hands b to the daemon of the fleet machine named machine,
+// for the agent ref or the folder in start there, and keeps it here too:
+// that daemon tells this one what becomes of it (messageState), and the
+// reply goes on from here as a local one's does.
+func (m *manager) sendRemote(ctx context.Context, b *busMsg, s sender, machine, ref string, start *fleetv1.RunAgentRequest, newAgent bool) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
+	w := m.d.web
+	if w == nil {
+		return nil, nil, errf(codeUnavailable, "the dashboard is off on this machine, and messages to other machines go through it (web in config.toml)")
+	}
+	if ref == "" && start.GetRoot() == "" && start.GetAbsolutePath() == "" {
+		return nil, nil, errf(codeInvalid, "an agent or a folder to send the message to is required")
+	}
+	peer, err := w.FindMachine(ctx, machine)
+	if err != nil {
+		return nil, nil, peerErr(err)
+	}
+	info := m.d.info()
+	m.mu.Lock()
+	// Kept before it goes, so a state that comes back early finds it.
+	b.ID, b.State = m.newBusIDLocked(), busQueued
+	b.ToMachine, b.ToMachineName, b.ToName = peer.ID, peer.Label(), ref
+	m.bus[b.ID] = b
+	m.mu.Unlock()
+	rm := web.RemoteMessage{
+		Origin: info.GetServerId(), OriginName: info.GetServerName(), ID: b.ID,
+		From: s.name, FromFolder: b.FromFolder, FromAdapter: s.adapter, Depth: s.depth,
+		Text: b.Text, NoReply: b.NoReply, NewAgent: newAgent, To: ref, Start: start,
+	}
+	got, a, err := w.SendMessage(ctx, peer, rm)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		delete(m.bus, b.ID)
+		return nil, nil, peerErr(err)
+	}
+	b.RemoteID, b.ToName, b.Started = got.GetId(), got.GetToName(), got.GetStarted()
+	if !b.done() {
+		m.applyStateLocked(b, got.GetState(), got.GetReply(), got.GetStateDetail())
+	}
+	m.saveBusLocked()
+	m.d.log.Info("sent a message to another machine", "message", b.ID, "from", b.From, "machine", peer.Label(), "there", b.RemoteID)
+	return b.proto(), a, nil
+}
+
+// peerErr turns an error from another machine's daemon (a *web.Error)
+// into one for the client.
+func peerErr(err error) error {
+	var e *web.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.Status {
+	case http.StatusBadRequest:
+		return errf(codeInvalid, "%s", e.Msg)
+	case http.StatusNotFound:
+		return errf(codeNotFound, "%s", e.Msg)
+	case http.StatusForbidden:
+		return errf(codeDenied, "%s", e.Msg)
+	}
+	return errf(codeUnavailable, "%s", e.Msg)
+}
+
+// receiveMessage delivers a message from another fleet machine here, as
+// sendMessage does one sent here.
+func (m *manager) receiveMessage(ctx context.Context, rm web.RemoteMessage) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
+	text, err := messageText(rm.Text)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rm.Origin == m.d.server.ID {
+		return nil, nil, errf(codeInvalid, "a message from this machine itself")
+	}
+	m.mu.Lock()
+	for _, b := range m.bus {
+		// Sent again: what became of it the first time.
+		if b.Origin == rm.Origin && b.OriginID == rm.ID {
+			p, a := b.proto(), m.agents[b.To]
+			m.mu.Unlock()
+			if a == nil {
+				return p, &fleetv1.Agent{Id: p.GetTo(), Name: p.GetToName()}, nil
+			}
+			return p, a.proto(), nil
+		}
+	}
+	m.mu.Unlock()
+	start := &fleetv1.RunAgentRequest{}
+	if rm.Start != nil {
+		start = cloneRunRequest(rm.Start)
+	}
+	if p := start.GetAbsolutePath(); p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		start.AbsolutePath = filepath.Join(home, strings.TrimPrefix(p, "~"))
+	}
+	origin := rm.OriginName
+	if origin == "" {
+		origin = rm.Origin[:min(len(rm.Origin), 12)]
+	}
+	b := &busMsg{
+		Text: text, NoReply: rm.NoReply, CreatedAtMs: time.Now().UnixMilli(),
+		FromName: rm.From, FromFolder: rm.FromFolder, FromMachine: origin, Origin: rm.Origin, OriginID: rm.ID,
+	}
+	p, a, err := m.route(ctx, b, sender{name: rm.From, depth: rm.Depth, adapter: rm.FromAdapter}, rm.To, start, rm.NewAgent)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	b.Told = p.GetState() // the sender learns it from the reply
+	m.saveBusLocked()
+	m.mu.Unlock()
+	return p, a, nil
+}
+
+// messageState takes what the daemon of another machine says became of a
+// message sent there.
+func (m *manager) messageState(st web.RemoteState) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := m.bus[st.ID]
+	if b == nil || b.ToMachine == "" || b.ToMachine != st.Machine {
+		return errf(codeNotFound, "no message %q went to that machine", st.ID)
+	}
+	if b.done() {
+		return nil
+	}
+	if st.ToName != "" {
+		b.ToName = st.ToName
+	}
+	if b.RemoteID == "" {
+		b.RemoteID = st.RemoteID
+	}
+	m.applyStateLocked(b, st.State, st.Reply, st.Detail)
+	m.saveBusLocked()
+	return nil
+}
+
+// applyStateLocked moves b, a message to another machine, to the state
+// that machine's daemon reports, and hands it on once it is done.
+func (m *manager) applyStateLocked(b *busMsg, state fleetv1.BusMessageState, reply, detail string) {
+	switch state {
+	case busDelivered:
+		if b.State == busQueued {
+			b.State, b.DeliveredAtMs = busDelivered, time.Now().UnixMilli()
+		}
+	case busAnswered:
+		if b.DeliveredAtMs == 0 {
+			b.DeliveredAtMs = time.Now().UnixMilli()
+		}
+		m.answerLocked(b, reply)
+	case busFailed:
+		if detail == "" {
+			detail = b.receiver() + " did not answer"
+		}
+		m.failLocked(b, detail)
+	}
+}
+
+// tellOrigins tells the daemons of other machines what became of the
+// messages they sent here, in the background: each change once, a failed
+// try again later.
+func (m *manager) tellOrigins(ctx context.Context) {
+	w := m.d.web
+	if w == nil || !m.telling.CompareAndSwap(false, true) {
+		return
+	}
+	type tell struct {
+		b      *busMsg
+		origin string
+		st     web.RemoteState
+	}
+	now := time.Now()
+	self := m.d.server.ID
+	var due []tell
+	m.mu.Lock()
+	for _, b := range m.bus {
+		if b.Origin == "" || b.State == busQueued || b.Told == b.State || now.Before(b.tellAfter) {
+			continue
+		}
+		due = append(due, tell{b, b.Origin, web.RemoteState{
+			Machine: self, ID: b.OriginID, RemoteID: b.ID, ToName: b.ToName,
+			State: b.State, Reply: b.Reply, Detail: b.Detail,
+		}})
+	}
+	m.mu.Unlock()
+	if len(due) == 0 {
+		m.telling.Store(false)
+		return
+	}
+	go func() {
+		defer m.telling.Store(false)
+		for _, t := range due {
+			err := w.SendMessageState(ctx, t.origin, t.st)
+			if ctx.Err() != nil {
+				return
+			}
+			m.mu.Lock()
+			switch {
+			case err == nil, errors.Is(err, web.ErrNoMessage):
+				if err != nil {
+					m.d.log.Info("the machine that sent a message does not know it", "message", t.b.ID, "machine", t.b.FromMachine)
+				}
+				t.b.Told, t.b.tellTries = t.st.State, 0
+				m.saveBusLocked()
+			default:
+				t.b.tellTries++
+				t.b.tellAfter = time.Now().Add(min(busRetell<<min(t.b.tellTries-1, 10), busRetellMax))
+				m.d.log.Debug("telling a message's state failed", "message", t.b.ID, "machine", t.b.FromMachine, "err", err)
+			}
+			m.mu.Unlock()
+		}
+	}()
 }
 
 // agentIn picks the live agent working in folder dir, other than the
@@ -346,7 +635,7 @@ func (m *manager) queueFor(b *busMsg, to *agentRec) (*fleetv1.BusMessage, *fleet
 	}
 	b.ID, b.To, b.ToName, b.State = m.newBusIDLocked(), to.ID, to.Name, busQueued
 	m.bus[b.ID] = b
-	to.Queue = append(to.Queue, queued{ID: queueID(to.Queue), Text: b.Text, AddedAtMs: b.CreatedAtMs, Message: b.ID, From: b.FromName})
+	to.Queue = append(to.Queue, queued{ID: queueID(to.Queue), Text: b.Text, AddedAtMs: b.CreatedAtMs, Message: b.ID, From: b.sender()})
 	m.queueChangedLocked(to)
 	m.saveBusLocked()
 	m.d.log.Info("queued a message", "message", b.ID, "from", b.From, "to", to.ID)
@@ -356,18 +645,18 @@ func (m *manager) queueFor(b *busMsg, to *agentRec) (*fleetv1.BusMessage, *fleet
 // startFor starts an agent for message b with start's settings: the
 // message is its first prompt, or the first in its queue for adapters that
 // take none.
-func (m *manager) startFor(ctx context.Context, b *busMsg, from *agentRec, start *fleetv1.RunAgentRequest) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
+func (m *manager) startFor(ctx context.Context, b *busMsg, s sender, start *fleetv1.RunAgentRequest) (*fleetv1.BusMessage, *fleetv1.Agent, error) {
 	depth := 0
-	if from != nil {
-		if depth = from.Depth + 1; depth > maxBusDepth {
-			return nil, nil, errf(codeDenied, "%s was started for a message %d deep already: it may message running agents but start no more", from.Name, from.Depth)
+	if s.name != "" {
+		if depth = s.depth + 1; depth > maxBusDepth {
+			return nil, nil, errf(codeDenied, "%s was started for a message %d deep already: it may message running agents but start no more", s.name, s.depth)
 		}
 	}
 	if start.GetAdapter() == "" {
 		start.Adapter = defaultBusAdapter
-		if from != nil {
-			if _, ok := m.readsAnswers(from.Adapter); ok {
-				start.Adapter = from.Adapter
+		if s.adapter != "" {
+			if _, ok := m.readsAnswers(s.adapter); ok {
+				start.Adapter = s.adapter
 			}
 		}
 	}
@@ -394,8 +683,8 @@ func (m *manager) startFor(ctx context.Context, b *busMsg, from *agentRec, start
 	}
 	start.Images = nil
 	x := launchExtra{depth: depth}
-	if from != nil {
-		x.startedBy = from.ID
+	if s.rec != nil {
+		x.startedBy = s.rec.ID
 	}
 	a, err := m.runWith(ctx, start, x)
 	m.mu.Lock()
@@ -415,7 +704,7 @@ func (m *manager) startFor(ctx context.Context, b *busMsg, from *agentRec, start
 			b.State, b.AnsweredAtMs = busAnswered, b.DeliveredAtMs
 		}
 	default:
-		rec.Queue = append(rec.Queue, queued{ID: queueID(rec.Queue), Text: b.Text, AddedAtMs: b.CreatedAtMs, Message: b.ID, From: b.FromName})
+		rec.Queue = append(rec.Queue, queued{ID: queueID(rec.Queue), Text: b.Text, AddedAtMs: b.CreatedAtMs, Message: b.ID, From: b.sender()})
 		m.queueChangedLocked(rec)
 	}
 	m.saveBusLocked()
@@ -468,7 +757,7 @@ func (m *manager) failLocked(b *busMsg, detail string) {
 // answerLocked ends b with the receiver's answer and sends it on.
 func (m *manager) answerLocked(b *busMsg, answer string) {
 	b.State, b.Reply, b.AnsweredAtMs = busAnswered, transcript.Clip(strings.TrimSpace(answer), maxReply), time.Now().UnixMilli()
-	m.d.log.Info("a message was answered", "message", b.ID, "by", b.To)
+	m.d.log.Info("a message was answered", "message", b.ID, "by", b.receiver())
 	m.notifyLocked(b)
 	m.saveBusLocked()
 }
@@ -504,7 +793,7 @@ func (m *manager) replyToSessionLocked(b *busMsg) {
 	if b.State == busFailed {
 		text = b.Detail
 	}
-	a.Queue = append(a.Queue, queued{ID: queueID(a.Queue), Text: text, AddedAtMs: time.Now().UnixMilli(), Message: b.ID, From: b.ToName, Reply: true})
+	a.Queue = append(a.Queue, queued{ID: queueID(a.Queue), Text: text, AddedAtMs: time.Now().UnixMilli(), Message: b.ID, From: b.receiver(), Reply: true})
 	m.queueChangedLocked(a)
 }
 
@@ -747,5 +1036,6 @@ func busNote(name string) string {
 	return "You run in fleet as agent " + name + ". You can ask other agents for work with the fleet CLI: " +
 		"`fleet msg <folder or agent> \"<message>\"` sends the message to the agent working in that folder " +
 		"(fleet starts one there if none runs), and its answer comes back to you as a new message once it is done; " +
-		"add --wait to wait for the answer instead. `fleet ls` lists the agents, `fleet msg --help` tells more."
+		"add --wait to wait for the answer instead. `fleet ls` lists the agents, `fleet msg --help` tells more. " +
+		"`fleet msg --machine <machine> ...` reaches agents on another machine of the fleet (`fleet machines` lists them)."
 }

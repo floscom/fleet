@@ -362,3 +362,39 @@ func TestWebCmd(t *testing.T) {
 		t.Fatalf("web off: %v", err)
 	}
 }
+
+func TestMsgTarget(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	tests := []struct {
+		in, machine        string
+		to, root, rel, abs string
+		err                string
+	}{
+		{in: "claude-api-1", to: "claude-api-1"},
+		{in: "code", to: "code"},
+		{in: "code:api", root: "code", rel: "api"},
+		{in: "~/code/api", abs: filepath.Join(home, "code/api")},
+		// On another machine, ~ is its home there, and nothing is relative.
+		{in: "claude-api-1", machine: "s3", to: "claude-api-1"},
+		{in: "code:api", machine: "s3", root: "code", rel: "api"},
+		{in: "code:", machine: "s3", root: "code", rel: "."},
+		{in: "~/code/api", machine: "s3", abs: "~/code/api"},
+		{in: "~", machine: "s3", abs: "~"},
+		{in: "/srv/a:b", machine: "s3", abs: "/srv/a:b"},
+		{in: "./api", machine: "s3", err: "absolute path"},
+		{in: "sub/dir", machine: "s3", err: "absolute path"},
+		{in: "..", machine: "s3", err: "absolute path"},
+	}
+	for _, tt := range tests {
+		to, start, err := msgTarget(tt.in, tt.machine)
+		if tt.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Errorf("%q on %q: err = %v, want %q", tt.in, tt.machine, err, tt.err)
+			}
+			continue
+		}
+		if err != nil || to != tt.to || start.GetRoot() != tt.root || start.GetPath() != tt.rel || start.GetAbsolutePath() != tt.abs {
+			t.Errorf("%q on %q = (%q, %v, %v), want (%q, %q, %q, %q)", tt.in, tt.machine, to, start, err, tt.to, tt.root, tt.rel, tt.abs)
+		}
+	}
+}

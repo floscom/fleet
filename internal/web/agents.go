@@ -795,6 +795,9 @@ func bodyLimit(path string) int64 {
 	if strings.HasSuffix(path, "/transcribe") {
 		return maxSpeech
 	}
+	if strings.HasPrefix(path, "/api/messages") {
+		return maxMessageBody
+	}
 	return maxBody
 }
 

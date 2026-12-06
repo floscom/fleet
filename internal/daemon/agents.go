@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	fleetv1 "fleet/gen/fleetv1"
@@ -265,6 +266,9 @@ type manager struct {
 	bus        map[string]*busMsg
 	busPath    string
 	busWaiters map[string]map[*busWaiter]struct{}
+	// telling is set while the daemons of other machines are told what
+	// became of their messages (tellOrigins).
+	telling atomic.Bool
 }
 
 // readyLocked clears a's busy flag and stamps it with a new ready generation.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ func newMsgCmd() *cobra.Command {
 	var (
 		wait, newAgent, noReply, pinned, worktree bool
 		timeout                                   time.Duration
-		adapterID, name, model, effort            string
+		adapterID, name, model, effort, machine   string
 	)
 	cmd := &cobra.Command{
 		Use:   "msg <agent|folder> <text...>",
@@ -49,11 +50,18 @@ for one's reply later.
 A folder is a path (absolute, ~/..., ./..., or containing a /), "root:path",
 or a root's name. Text "-" reads the message from stdin.
 
+--machine sends it to an agent on another machine of the fleet ("fleet
+machines" lists them): the agent or folder is the one there (a folder as an
+absolute path, ~/... in its home there, root:path or a root's name), and
+the reply comes back here as from an agent on this machine. Both machines
+need their dashboard on the network.
+
 With --wait the exit status is 0 for a reply, 1 when the message failed (the
 receiver ended before it answered) and 2 when --timeout passed first.`,
 		Example: `  fleet msg ~/code/acme-website "Add the Pro plan to the pricing page"
   fleet msg claude-acme-website-1 "Which API version does the site call?" --wait
   fleet msg code:api --new --agent codex --wait --timeout 9m "Run the tests and tell me what fails"
+  fleet msg --machine s3 ~/code/acme-api "Deploy main to staging and tell me the URL"
   git diff | fleet msg ~/code/acme-website -`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -71,8 +79,8 @@ receiver ended before it answered) and 2 when --timeout passed first.`,
 			if pinned && worktree {
 				return errors.New("--pinned and --worktree are mutually exclusive")
 			}
-			req := &fleetv1.SendMessageRequest{From: senderID(), Text: text, NewAgent: newAgent, NoReply: noReply}
-			to, start, err := msgTarget(args[0])
+			req := &fleetv1.SendMessageRequest{From: senderID(), Text: text, NewAgent: newAgent, NoReply: noReply, Machine: machine}
+			to, start, err := msgTarget(args[0], machine)
 			if err != nil {
 				return err
 			}
@@ -94,7 +102,7 @@ receiver ended before it answered) and 2 when --timeout passed first.`,
 				}
 				m, a := r.GetMessage(), r.GetAgent()
 				errOut := cmd.ErrOrStderr()
-				fmt.Fprintf(errOut, "sent %s to %s%s\n", m.GetId(), a.GetName(), receiverNote(m, a))
+				fmt.Fprintf(errOut, "sent %s to %s%s\n", m.GetId(), onMachine(a.GetName(), m.GetToMachine()), receiverNote(m, a))
 				if !wait || noReply {
 					switch {
 					case noReply:
@@ -120,16 +128,34 @@ receiver ended before it answered) and 2 when --timeout passed first.`,
 	f.StringVar(&effort, "effort", "", "for a new agent: its reasoning effort")
 	f.BoolVar(&pinned, "pinned", false, "for a new agent: run in the folder itself, no worktree")
 	f.BoolVar(&worktree, "worktree", false, "for a new agent: require a git worktree on a new branch")
+	f.StringVar(&machine, "machine", "", "send it to an agent on this other machine of the fleet (see fleet machines)")
 	return cmd
 }
 
 // msgTarget splits a message's receiver into an agent name or id, or a
-// folder (root+path or absolute path) in start.
-func msgTarget(arg string) (to string, start *fleetv1.RunAgentRequest, err error) {
+// folder (root+path or absolute path) in start. On another machine (a
+// message with --machine) a folder is absolute, root:path or ~/... in the
+// home there.
+func msgTarget(arg, machine string) (to string, start *fleetv1.RunAgentRequest, err error) {
 	start = &fleetv1.RunAgentRequest{}
 	folder := arg == "." || arg == ".." || strings.ContainsAny(arg, "/:") || strings.HasPrefix(arg, "~")
 	if !folder {
 		return arg, start, nil
+	}
+	if machine != "" {
+		root, rest, ok := strings.Cut(arg, ":")
+		switch {
+		case ok && root != "" && !strings.ContainsRune(root, '/'):
+			if rest == "" {
+				rest = "."
+			}
+			start.Root, start.Path = root, rest
+		case arg == "~" || strings.HasPrefix(arg, "~/"), path.IsAbs(filepath.ToSlash(arg)):
+			start.AbsolutePath = arg // "~" is the home on that machine
+		default:
+			return "", nil, fmt.Errorf("%q: on %s, name the folder by an absolute path, ~/..., root:path or a root's name", arg, machine)
+		}
+		return "", start, nil
 	}
 	if arg == "~" || strings.HasPrefix(arg, "~/") {
 		if !client.IsLocal(host) {
@@ -165,7 +191,7 @@ func receiverNote(m *fleetv1.BusMessage, a *fleetv1.Agent) string {
 func waitReply(ctx context.Context, cmd *cobra.Command, c *client.Client, m *fleetv1.BusMessage, timeout time.Duration, fromAgent bool) error {
 	errOut := cmd.ErrOrStderr()
 	if !msgDone(m) {
-		fmt.Fprintf(errOut, "waiting for %s's answer...\n", m.GetToName())
+		fmt.Fprintf(errOut, "waiting for %s's answer...\n", onMachine(m.GetToName(), m.GetToMachine()))
 	}
 	got, err := c.WaitMessage(ctx, m.GetId(), timeout)
 	later := "wait again with: " + msgsCmd() + " " + m.GetId() + " --wait"
@@ -183,7 +209,7 @@ func waitReply(ctx context.Context, cmd *cobra.Command, c *client.Client, m *fle
 	case fleetv1.BusMessageState_BUS_MESSAGE_STATE_ANSWERED:
 		reply := got.GetReply()
 		if reply == "" {
-			reply = "(" + got.GetToName() + " ended its turn without an answer)"
+			reply = "(" + onMachine(got.GetToName(), got.GetToMachine()) + " ended its turn without an answer)"
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), reply)
 		return nil
@@ -191,7 +217,7 @@ func waitReply(ctx context.Context, cmd *cobra.Command, c *client.Client, m *fle
 		fmt.Fprintf(errOut, "fleet: message %s failed: %s\n", got.GetId(), got.GetStateDetail())
 		return exitCode(exitMsgFailed)
 	}
-	fmt.Fprintf(errOut, "no answer from %s after %s; %s\n", got.GetToName(), timeout, later)
+	fmt.Fprintf(errOut, "no answer from %s after %s; %s\n", onMachine(got.GetToName(), got.GetToMachine()), timeout, later)
 	return exitCode(exitMsgPending)
 }
 
@@ -264,7 +290,8 @@ id, show that message and its reply; --wait waits for the reply first.`,
 				}
 				t := newTable(out, "ID", "FROM", "TO", "STATE", "AGE", "TEXT")
 				for _, m := range list {
-					t.row(m.GetId(), orDash(m.GetFromName()), m.GetToName(), msgState(m), age(m.GetCreatedAtMs()), truncate(oneLine(m.GetText()), 60))
+					t.row(m.GetId(), msgFrom(m), onMachine(m.GetToName(), m.GetToMachine()),
+						msgState(m), age(m.GetCreatedAtMs()), truncate(oneLine(m.GetText()), 60))
 				}
 				t.flush()
 				return nil
@@ -309,16 +336,33 @@ func showMessage(ctx context.Context, cmd *cobra.Command, c *client.Client, id s
 	if asJSON {
 		return writeProtoJSON(out, []*fleetv1.BusMessage{m})
 	}
-	fmt.Fprintf(out, "%s from %s to %s, %s, %s ago\n\n%s\n", m.GetId(), orDash(m.GetFromName()), m.GetToName(), msgState(m), age(m.GetCreatedAtMs()), m.GetText())
+	to := onMachine(m.GetToName(), m.GetToMachine())
+	fmt.Fprintf(out, "%s from %s to %s, %s, %s ago\n\n%s\n", m.GetId(), msgFrom(m), to, msgState(m), age(m.GetCreatedAtMs()), m.GetText())
 	switch m.GetState() {
 	case fleetv1.BusMessageState_BUS_MESSAGE_STATE_ANSWERED:
 		if !m.GetNoReply() {
-			fmt.Fprintf(out, "\n--- reply from %s:\n\n%s\n", m.GetToName(), orDash(m.GetReply()))
+			fmt.Fprintf(out, "\n--- reply from %s:\n\n%s\n", to, orDash(m.GetReply()))
 		}
 	case fleetv1.BusMessageState_BUS_MESSAGE_STATE_FAILED:
 		fmt.Fprintf(out, "\n--- failed: %s\n", m.GetStateDetail())
 	}
 	return nil
+}
+
+// msgFrom names who sent m: "-" for a person here.
+func msgFrom(m *fleetv1.BusMessage) string {
+	if m.GetFromName() == "" && m.GetFromMachine() != "" {
+		return "a person on " + m.GetFromMachine()
+	}
+	return orDash(onMachine(m.GetFromName(), m.GetFromMachine()))
+}
+
+// onMachine names an agent with the other machine it works on, if any.
+func onMachine(name, machine string) string {
+	if name == "" || machine == "" {
+		return name
+	}
+	return name + " on " + machine
 }
 
 // msgState names a message's state for a table.

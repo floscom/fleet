@@ -119,6 +119,14 @@ type Source interface {
 	// agents can read, sandboxed ones too; "" takes no uploads.
 	UploadDir() string
 
+	// ReceiveMessage delivers a message from another fleet machine to an
+	// agent here (fleetv1.SendMessageRequest.machine, messages.go) and
+	// returns it as kept here, with its receiver.
+	ReceiveMessage(ctx context.Context, m RemoteMessage) (*fleetv1.BusMessage, *fleetv1.Agent, error)
+	// MessageState takes what another fleet machine says became of a
+	// message sent there: a 404 *Error when no message st.ID went there.
+	MessageState(st RemoteState) error
+
 	// Agents lists every agent, finished ones included.
 	Agents() []*fleetv1.Agent
 	// RunAgent starts an agent. Errors meant for the user are *Error, here

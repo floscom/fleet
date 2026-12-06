@@ -45,6 +45,12 @@ type fakeSource struct {
 	workDir string
 	workErr error
 
+	// Messages from other machines received, unless receiveErr, and the
+	// states told about messages sent (only "m-here" is known).
+	received   []RemoteMessage
+	receiveErr error
+	states     []RemoteState
+
 	// Agents: runs, stops and inputs received; chat is what Chat returns
 	// (Agent filled in from agent).
 	agent  *fleetv1.Agent
@@ -304,6 +310,13 @@ func startServerToken(t *testing.T, src Source, tokenPath string) *httptest.Serv
 // startServerOpts runs a Server with opts (Addr is filled in).
 func startServerOpts(t *testing.T, opts Options) *httptest.Server {
 	t.Helper()
+	_, ts := startServerWith(t, opts)
+	return ts
+}
+
+// startServerWith is startServerOpts that returns the Server too.
+func startServerWith(t *testing.T, opts Options) (*Server, *httptest.Server) {
+	t.Helper()
 	opts.Addr = "127.0.0.1:0"
 	s, err := New(opts)
 	if err != nil {
@@ -317,7 +330,7 @@ func startServerOpts(t *testing.T, opts Options) *httptest.Server {
 		s.wg.Wait()
 		ts.Close()
 	})
-	return ts
+	return s, ts
 }
 
 func TestCheckAddr(t *testing.T) {

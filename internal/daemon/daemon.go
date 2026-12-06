@@ -48,6 +48,10 @@ type Options struct {
 	Roots []config.Root
 }
 
+// webBrowse, for tests, finds the other fleet daemons in place of
+// discovery.BrowseAll.
+var webBrowse web.BrowseFunc
+
 // daemon is the state shared by every connection.
 type daemon struct {
 	opts    Options
@@ -69,6 +73,10 @@ type daemon struct {
 	docker  *sandbox.Docker
 	agents  *manager
 	tasks   *taskManager
+	// web is the dashboard's server, nil when it is off: messages to
+	// other machines go through it (bus.go). Set before anything is
+	// served.
+	web *web.Server
 
 	// sbMu guards the per-sandbox-dir caches: dirs Docker was shown to
 	// mount, and the fleet binary copied into each.
@@ -172,7 +180,7 @@ func Run(ctx context.Context, opts Options) error {
 	if webAddr != "off" {
 		ws, err = web.New(web.Options{
 			Addr: webAddr, Source: wsrc, Log: d.log, Skills: sk, Teams: teams,
-			TokenPath: config.Path("web-token"), KeyPath: config.Path("fleet-key"),
+			TokenPath: config.Path("web-token"), KeyPath: config.Path("fleet-key"), Browse: webBrowse,
 			PushKeyPath: config.Path("push-key"), PushSubsPath: config.Path("push.json"),
 			Speech: web.Speech{Endpoint: cfg.Speech.Endpoint, Model: cfg.Speech.Model},
 		})
@@ -229,6 +237,7 @@ func Run(ctx context.Context, opts Options) error {
 			ws = nil
 		}
 	}
+	d.web = ws
 	d.log.Info("fleet daemon started", "version", opts.Version, "socket", config.SocketPath(), "server_id", d.server.ID[:16])
 
 	mdns := tlsPort != 0 && !opts.NoMDNS && cfg.MDNSEnabled()
