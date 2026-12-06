@@ -432,7 +432,13 @@ func splashes(files map[string][]byte) []string {
 					w, h = h, w
 				}
 				name := fmt.Sprintf("splash/%s-%dx%d.png", th.scheme, w, h)
-				files[name] = encode(splash(logo, w, h, th.bg, th.ink))
+				l := logo
+				if sc.w >= 744 {
+					// A tablet window can be any size (Stage Manager), and iOS then
+					// stretches the nearest image: only a plain screen survives that.
+					l = nil
+				}
+				files[name] = encode(splash(l, w, h, th.bg, th.ink))
 				links = append(links, fmt.Sprintf(`<link rel="apple-touch-startup-image" href="/%s" media="(device-width: %dpx) and (device-height: %dpx) and (-webkit-device-pixel-ratio: %d) and (orientation: %s) and (prefers-color-scheme: %s)">`,
 					name, sc.w, sc.h, sc.dpr, o, th.scheme))
 			}
@@ -450,7 +456,9 @@ func splash(logo [][]pt, w, h int, bg, ink string) *image.NRGBA {
 	u := math.Round(0.4 * float64(min(w, h)) / lockupW)
 	x0 := math.Round((float64(w) - lockupW*u) / 2)
 	y0 := math.Round((float64(h) - 14*u) / 2)
-	fill(img, logo, u, x0, y0, rgb(ink))
+	if logo != nil {
+		fill(img, logo, u, x0, y0, rgb(ink))
+	}
 	return img
 }
 

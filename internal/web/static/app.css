@@ -689,7 +689,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   font-weight: 650; font-size: 13px;
   border-radius: var(--r-md);
 }
-.swipe-act.archive { background: light-dark(#636363, #5f5f5f); color: #fff; }
+.swipe-act.archive { background: light-dark(#e2e2e2, #3a3a3a); color: light-dark(#1f1f1f, #f0f0f0); }
 /* The label sits in the uncovered part and follows the finger; past the
    point where letting go acts, it jumps to the row's edge. */
 .swipe-in {
@@ -701,6 +701,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .swipe-act.full .swipe-in { align-items: flex-start; padding-left: 22px; }
 .swipe-act.full .swipe-in .i { scale: 1.15; }
 .row-wrap { --swipe-w: 84px; }
+.row-wrap.swiping .row { box-shadow: 0 0 0 1px light-dark(#0001, #fff1); }
 .row-wrap:not(.swiping) .swipe-act { visibility: hidden; }
 /* A dragged row stays opaque (the pressed look would show the action). */
 .row-wrap.swiping .row:active { opacity: 1; }
