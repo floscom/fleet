@@ -112,18 +112,23 @@ func (s *webSource) Usage(ctx context.Context) []web.AgentUsage {
 	var out []web.AgentUsage
 	for _, u := range s.d.agentUsages(ctx) {
 		a := u.adapter
-		if _, ok := a.(adapter.Usager); !ok {
+		_, usager := a.(adapter.Usager)
+		if _, ok := a.(adapter.Accounter); !ok && !usager {
 			continue
 		}
 		wu := web.AgentUsage{
 			ID: a.ID(), Name: a.DisplayName(), Available: u.det.Available,
 			Version: u.det.Version, Reason: u.det.Reason, Limits: []web.UsageLimit{},
+			NoUsage: !usager,
 		}
 		if !u.at.IsZero() {
 			wu.AsOfMs = u.at.UnixMilli()
 		}
 		if u.err != nil {
 			wu.Error = u.err.Error()
+		}
+		if acc := u.account; acc != nil {
+			wu.Account = &web.AgentAccount{Email: acc.Email, Org: acc.Org}
 		}
 		if u.usage != nil {
 			wu.Plan = u.usage.Plan

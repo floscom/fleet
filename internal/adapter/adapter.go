@@ -26,6 +26,7 @@
 //     implement Permitter.
 //   - images in the chat: implement TranscriptImager.
 //   - how much of the account's plan limits is used: implement Usager.
+//   - which account the CLI is logged in with: implement Accounter.
 //   - resuming sessions stopped by a usage limit once it resets: implement
 //     Limiter.
 //   - skills shared across the fleet: implement SkillDirer.
@@ -259,6 +260,23 @@ type Usager interface {
 	// is logged in with. Errors are shown to the user as the reason the
 	// usage is unknown.
 	Usage(ctx context.Context) (*Usage, error)
+}
+
+// Accounter is implemented by adapters whose CLI keeps the account it is
+// logged in with in a local file: the dashboard shows it beside the usage.
+type Accounter interface {
+	// Account reads the account the CLI on this machine is logged in with;
+	// nil if it is not logged in (or the login is somewhere fleet cannot
+	// read, such as the OS keyring). It asks no server.
+	Account() (*Account, error)
+}
+
+// Account is the account an agent CLI is logged in with.
+type Account struct {
+	// Email is the address the account signs in with.
+	Email string
+	// Org names the organization or workspace, if not a personal one.
+	Org string
 }
 
 // Usage is how much of an account's plan limits is used.

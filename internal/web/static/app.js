@@ -8840,11 +8840,14 @@
       h('h3', 'sec-h', 'Agents and plan usage'),
       list.map((a) => h('div', 'ag',
         h('div', 'ag-h', logo(a.id), a.name || a.id, a.version ? h('span', 'muted', a.version) : null, a.plan ? h('span', 'chip', a.plan) : null),
+        a.account ? h('div', { class: 'ag-acct', title: 'Signed in as ' + a.account.email + (a.account.org ? ' (' + a.account.org + ')' : '') },
+          h('span', 'trunc', a.account.email), a.account.org ? h('span', 'muted', a.account.org) : null) : null,
         !a.available ? h('p', 'ag-none', a.reason || 'Not installed')
           : a.limits && a.limits.length ? [a.limits.map((l) => meter(l.label, l.percent, `${Math.round(l.percent)}%`, 70, 90,
             `${l.label}: ${Math.round(l.percent)}% used` + (l.resetsAtMs ? `, resets ${new Date(l.resetsAtMs).toLocaleString()}` : ''), l.resetsAtMs ? clock(l.resetsAtMs) : '')),
           a.asOfMs && Date.now() - a.asOfMs >= USAGE_STALE_MS ? h('p', 'ag-none', 'as of ' + clock(a.asOfMs)) : null]
-            : h('p', 'ag-none', a.error ? 'Usage unknown: ' + a.error : 'No plan limits'))));
+            : a.noUsage ? (a.account ? null : h('p', 'ag-none', 'Account unknown'))
+              : h('p', 'ag-none', a.error ? 'Usage unknown: ' + a.error : 'No plan limits'))));
   }
 
   function rootsSec(m) {

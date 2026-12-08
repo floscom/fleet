@@ -111,13 +111,25 @@ type AgentUsage struct {
 	// Reason explains why it is not available.
 	Reason string `json:"reason,omitempty"`
 	// Plan names the subscription, e.g. "max 20x".
-	Plan   string       `json:"plan,omitempty"`
-	Limits []UsageLimit `json:"limits"`
+	Plan string `json:"plan,omitempty"`
+	// Account is who the CLI is logged in with; nil if unknown.
+	Account *AgentAccount `json:"account,omitempty"`
+	Limits  []UsageLimit  `json:"limits"`
+	// NoUsage is set when fleet cannot ask the CLI's provider for usage:
+	// Limits are unknown then, not empty.
+	NoUsage bool `json:"noUsage,omitempty"`
 	// Error is why the usage is unknown, or, with Limits, why they could
 	// not be renewed.
 	Error string `json:"error,omitempty"`
 	// AsOfMs is when the provider told Limits (Unix ms); 0 if it never did.
 	AsOfMs int64 `json:"asOfMs,omitempty"`
+}
+
+// AgentAccount is the account an agent CLI is logged in with.
+type AgentAccount struct {
+	Email string `json:"email"`
+	// Org names the organization or workspace, if not a personal one.
+	Org string `json:"org,omitempty"`
 }
 
 // UsageLimit is one usage window of a plan, e.g. the 5-hour session.

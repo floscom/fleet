@@ -86,6 +86,8 @@ type daemon struct {
 
 	// usage caches what the providers said about plan limits (usage.go).
 	usage usageCache
+	// accounts caches who each agent CLI is logged in with (usage.go).
+	accounts accountCache
 
 	// upd is where the daemon stands with updates (update.go).
 	upd updater

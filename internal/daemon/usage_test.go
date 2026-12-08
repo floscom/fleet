@@ -61,3 +61,29 @@ func TestUsageCacheKeepsLastUsage(t *testing.T) {
 		t.Fatalf("after restart: %+v", e)
 	}
 }
+
+type fakeAccounter struct {
+	calls int
+	email string
+}
+
+func (f *fakeAccounter) Account() (*adapter.Account, error) {
+	f.calls++
+	return &adapter.Account{Email: f.email}, nil
+}
+
+func TestAccountCache(t *testing.T) {
+	var c accountCache
+	f := &fakeAccounter{email: "a@example.com"}
+	if a := c.get("claude", f); a == nil || a.Email != "a@example.com" || f.calls != 1 {
+		t.Fatalf("first get: %+v, %d calls", a, f.calls)
+	}
+	f.email = "b@example.com"
+	if a := c.get("claude", f); a.Email != "a@example.com" || f.calls != 1 {
+		t.Fatalf("fresh account read again: %+v, %d calls", a, f.calls)
+	}
+	c.last["claude"] = accountEntry{account: c.last["claude"].account, at: time.Now().Add(-accountTTL)}
+	if a := c.get("claude", f); a.Email != "b@example.com" || f.calls != 2 {
+		t.Fatalf("stale account: %+v, %d calls", a, f.calls)
+	}
+}

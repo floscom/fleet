@@ -303,3 +303,21 @@ func TestModelLine(t *testing.T) {
 		t.Errorf("%+v", m)
 	}
 }
+
+func TestAccount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_CLI_HOME", home)
+	g := &gemini{}
+	if a, err := g.Account(); a != nil || err != nil {
+		t.Fatalf("no login: %+v, %v", a, err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "google_accounts.json"), []byte(`{"active":"a@example.com","old":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := g.Account(); err != nil || a == nil || a.Email != "a@example.com" {
+		t.Fatalf("logged in: %+v, %v", a, err)
+	}
+}

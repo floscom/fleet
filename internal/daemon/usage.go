@@ -31,6 +31,40 @@ type agentUsage struct {
 	err error
 	// at is when usage was told; zero if it never was.
 	at time.Time
+	// account is who the CLI is logged in with; nil if unknown.
+	account *adapter.Account
+}
+
+// accountTTL is how long an adapter's account is reused. It comes from a
+// local file, but Claude's is its whole global config, and the account
+// rarely changes.
+const accountTTL = time.Hour
+
+// accountCache keeps each adapter's account for accountTTL.
+type accountCache struct {
+	mu   sync.Mutex
+	last map[string]accountEntry
+}
+
+type accountEntry struct {
+	account *adapter.Account
+	at      time.Time
+}
+
+// get returns a's account, reading it again if the cached one is stale. A
+// failed read shows none.
+func (c *accountCache) get(id string, a adapter.Accounter) *adapter.Account {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.last[id]; ok && time.Since(e.at) < accountTTL {
+		return e.account
+	}
+	acc, _ := a.Account()
+	if c.last == nil {
+		c.last = map[string]accountEntry{}
+	}
+	c.last[id] = accountEntry{account: acc, at: time.Now()}
+	return acc
 }
 
 // usageCache keeps the last usage each provider told, also across daemon
@@ -178,7 +212,7 @@ func (e usageEntry) served(now time.Time) usageEntry {
 }
 
 // agentUsages detects every adapter's CLI and asks the available ones that
-// can tell for their account's usage, all at once.
+// can tell for their account and its usage, all at once.
 func (d *daemon) agentUsages(ctx context.Context) []agentUsage {
 	all := d.opts.Adapters.All()
 	out := make([]agentUsage, len(all))
@@ -191,6 +225,9 @@ func (d *daemon) agentUsages(ctx context.Context) []agentUsage {
 			if u, ok := a.(adapter.Usager); ok && r.det.Available {
 				e := d.usage.get(ctx, a.ID(), u)
 				r.usage, r.err, r.at = e.usage, e.err, e.at
+			}
+			if ac, ok := a.(adapter.Accounter); ok && r.det.Available {
+				r.account = d.accounts.get(a.ID(), ac)
 			}
 			out[i] = r
 		}()

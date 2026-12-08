@@ -1408,6 +1408,8 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .ag-h .chip { margin-left: auto; }
 .ag .meter { grid-template-columns: 96px minmax(0, 1fr) 132px; }
 .ag-none { font-size: 12.5px; color: var(--fg-3); }
+.ag-acct { display: flex; gap: 8px; min-width: 0; margin: -2px 0 6px; font-size: 12.5px; color: var(--fg-2); }
+.ag-acct .muted { flex: none; }
 .mach-off-note { padding: 0 16px 14px 66px; font-size: 13px; color: var(--fg-3); margin-top: -4px; }
 .mach-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 16px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--fg-3); }
 .mach-foot .link-btn { font-size: 13px; }
