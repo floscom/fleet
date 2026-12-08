@@ -575,6 +575,8 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .grp-add .i { width: 15px; height: 15px; }
 .grp-add:focus-visible { opacity: 1; }
 @media (hover: hover) { .grp-h:hover .grp-add { opacity: 1; } }
+/* Touch screens wider than a phone (iPad) have no hover to reveal it. */
+@media (hover: none) { .grp-add { opacity: 1; width: 36px; height: 32px; } }
 
 .rows { list-style: none; padding: 0 6px; }
 .row-wrap { position: relative; border-radius: var(--r-md); overflow: hidden; }
