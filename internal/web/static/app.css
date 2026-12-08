@@ -2213,6 +2213,8 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .file-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .file-body .md { padding: 14px; }
 .file-body .codev { margin: 10px; }
+.file-body:has(> .file-pdf) { display: flex; overflow: hidden; }
+.file-pdf { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg-sunk); }
 .file-body video, .file-body audio { display: block; max-width: calc(100% - 28px); margin: 14px; border-radius: var(--r-md); }
 .term-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; }
 .term-pane .term { flex: 1; min-height: 160px; }

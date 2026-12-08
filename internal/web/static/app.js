@@ -7056,23 +7056,30 @@
     const r = files.shown;
     const when = r && r.mtimeMs ? new Date(r.mtimeMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
     const sendBtn = h('button', { type: 'button', class: 'btn sm', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => sendMenu(ev.currentTarget) }, icon('send'), 'Send to');
-    const dl = iconBtn('download', 'Download', downloadFile, { attrs: { disabled: !r || r.error || r.big ? true : null } });
+    const off = !r || r.error || r.big ? true : null;
+    const view = iconBtn('external', 'Open in a new tab', openFileTab, { attrs: { disabled: off } });
+    const dl = iconBtn('download', 'Download', downloadFile, { attrs: { disabled: off } });
     fill(p.view,
       h('div', 'file-view-h', iconBtn('chevron-left', 'Back to the files', closeFile),
         h('div', 'grow', h('div', 'insp-sub-title', baseName(f.path)), h('div', 'insp-sub-meta mono trunc', [r && !r.error ? fmtSize(r.size) : '', when, f.rel || shortPath(f.path)].filter(Boolean).join(' · '))),
-        sendBtn, dl),
+        sendBtn, view, dl),
       files.sendNote ? h('p', { class: 'send-note', role: 'status' }, files.sendNote.text) : null,
       h('div', 'file-body', !r ? h('p', 'empty-note', 'Loading…') : r.error ? h('p', 'empty-note', r.error) : filePreview(r, baseName(r.path))));
   }
 
   // filePreview shows a file's content: an image, text (markdown rendered,
-  // code highlighted with line numbers), a video or a sound.
+  // code highlighted with line numbers), a PDF, a video or a sound.
   function filePreview(r, name) {
     const type = (r.type || '').split(';')[0].trim().toLowerCase();
     if (r.big) return h('p', 'empty-note', `${fmtSize(r.size)}: too large to open here.`);
     if (IMG_TYPE.test(type) && (!r.text || type === 'image/svg+xml')) {
       const src = `data:${type};base64,${r.data}`;
       return h('div', 'file-img', h('img', { src, alt: name, onclick: () => openImage(src) }));
+    }
+    // Before text: a PDF can be plain ASCII.
+    if (type === 'application/pdf') {
+      files.url ||= URL.createObjectURL(new Blob([b64bytes(r.data)], { type }));
+      return h('iframe', { class: 'file-pdf', src: files.url, title: name });
     }
     if (r.text) {
       let text = new TextDecoder().decode(b64bytes(r.data));
@@ -7086,7 +7093,7 @@
       return [codeView({ text: numbered, read: true, lang, tag: lang || 'text' }), more];
     }
     if (/^(?:video|audio)\//.test(type)) {
-      files.url = URL.createObjectURL(new Blob([b64bytes(r.data)], { type }));
+      files.url ||= URL.createObjectURL(new Blob([b64bytes(r.data)], { type }));
       return h(type.startsWith('video/') ? 'video' : 'audio', { controls: true, playsinline: true, preload: 'metadata', src: files.url });
     }
     return h('p', 'empty-note', `${type || 'A binary file'}: no preview here, download it to open it.`);
@@ -7125,6 +7132,21 @@
       if (seq === files.seq) files.sendNote = { text: `Sending to ${name} failed: ${e.message}`, kind: 'error' };
     }
     if (seq === files.seq) renderFileView();
+  }
+
+  // openFileTab shows the file in a tab of its own, in the browser's own
+  // viewer (a PDF, an image, a video, text). Types that could run script
+  // in the dashboard's origin (HTML, SVG, XML) open as plain text: a blob
+  // URL shares the page's origin, and with it the fleet key.
+  const TAB_SAFE = /^(?:application\/pdf|image\/(?:png|jpe?g|gif|webp|avif|bmp)|video\/.+|audio\/.+)$/;
+  function openFileTab() {
+    const r = files.shown;
+    if (!r || r.big || r.error) return;
+    const type = (r.type || '').split(';')[0].trim().toLowerCase();
+    const as = TAB_SAFE.test(type) ? type : r.text ? 'text/plain;charset=utf-8' : 'application/octet-stream';
+    const url = URL.createObjectURL(new Blob([b64bytes(r.data)], { type: as }));
+    if (!window.open(url, '_blank')) toast('The browser blocked the new tab.', 'error');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
   // downloadFile saves the file shown. On iOS through the share sheet

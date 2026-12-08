@@ -71,7 +71,7 @@ var pingEvery = 15 * time.Second
 
 var pingMsg = []byte(`{"type":"ping"}`)
 
-const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-src blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
 // Source is what the dashboard shows; the daemon implements it.
 type Source interface {
