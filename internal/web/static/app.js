@@ -3412,13 +3412,22 @@
       if (chat.open) saveDraft(chat.host, chat.id, ta.value);
       api_.update();
     });
+    // Enter sends (Shift+Enter: a new line). On touch devices Enter is a
+    // new line, and Shift+Enter or Ctrl/Cmd+Enter on a hardware keyboard
+    // sends. The on-screen keyboard sets shiftKey on Return while it
+    // auto-capitalizes, so Shift counts only if its own key went down.
+    let shift = false;
+    ta.addEventListener('keyup', (ev) => { if (ev.key === 'Shift') shift = false; });
+    ta.addEventListener('blur', () => { shift = false; });
     ta.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && ev.altKey && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
+      if (ev.key === 'Shift') shift = true;
+      if (ev.key !== 'Enter' || ev.isComposing) return;
+      if (ev.altKey && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey) {
         ev.preventDefault();
         queueMessage();
         return;
       }
-      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !touch()) {
+      if (touch() ? ev.ctrlKey || ev.metaKey || (ev.shiftKey && shift) : !ev.shiftKey) {
         ev.preventDefault();
         sendMessage();
       }
