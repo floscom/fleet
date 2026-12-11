@@ -43,6 +43,8 @@
     groupBy: load('fleet.groupBy', 'folder'),
     collapsed: new Set(load('fleet.collapsed', [])),
     q: '', // the session search
+    qf: 'all', // the quick filter above the sessions: 'all' or a QF key
+    qh: null, // the machine filter beside it: null for all, else a host id ('' is this one)
     archivedOpen: false,
     machinesOpen: load('fleet.machinesOpen', true), // the sidebar foot's machine list
     sideOff: false, // desktops: the sidebar is hidden
@@ -750,6 +752,8 @@
     if (sideBuilt) return;
     sideBuilt = true;
     $('side').append(sideHead(), sideTools(),
+      h('div', { class: 'qf', id: 'side-qf', role: 'group', 'aria-label': 'Filter the sessions', hidden: true },
+        qfHostBtn(), h('span', { class: 'qf-states', id: 'side-qf-states' })),
       h('div', { class: 'side-scroll', id: 'side-list' }),
       h('div', { class: 'side-foot not-phone', id: 'side-foot' }),
       newBar());
@@ -857,6 +861,98 @@
 
   const HISTORY_MAX = 100;
 
+  // QF are the quick filter's choices above the sessions, in their order:
+  // what each is called and the states it takes in.
+  const QF = [
+    { k: 'needs', label: 'Needs you', none: 'No session needs you.', is: (k) => k === 'needs_input' },
+    { k: 'working', label: 'Working', none: 'No session is working.', is: (k) => k === 'working' || k === 'starting' || k === 'running' },
+    { k: 'limit', label: 'Usage limit', none: 'No session waits out a usage limit.', is: (k) => k === 'limit' },
+    { k: 'ready', label: 'Ready', none: 'No session is ready.', is: (k) => k === 'idle' || k === 'unspecified' },
+  ];
+
+  // renderQuickFilter fills the bar above the sessions once more than one
+  // runs: All and each state a session is in, with how many are, and the
+  // machine chip once the fleet has more than one machine. found are the
+  // running sessions the search lets through; total counts them all.
+  function renderQuickFilter(found, total) {
+    const bar = $('side-qf');
+    if (!bar) return;
+    if (total < 2) {
+      U.qf = 'all';
+      U.qh = null;
+      bar.hidden = true;
+      return;
+    }
+    const box = $('side-qf-states');
+    const had = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.k : '';
+    const pick = (k) => {
+      U.qf = U.qf === k ? 'all' : k;
+      renderSideList();
+      $('side-list').scrollTop = 0;
+    };
+    const chip = (k, text, n) => h('button', { type: 'button', class: 'qf-chip' + (k !== 'all' ? ' qf-' + k : ''), 'data-k': k, 'aria-pressed': String(U.qf === k), onclick: () => pick(k) },
+      text, h('span', 'qf-n', String(n)));
+    const here = found.filter(onHost);
+    const chips = [chip('all', 'All', here.length)];
+    for (const f of QF) {
+      const n = here.filter((x) => f.is(stateKey(x.a))).length;
+      if (n || U.qf === f.k) chips.push(chip(f.k, f.label, n));
+    }
+    bar.hidden = false;
+    fill(box, chips);
+    if (had) box.querySelector(`[data-k="${had}"]`)?.focus();
+
+    const hb = qfHostBtn();
+    hb.hidden = qfHosts(found).length < 2 && U.qh === null;
+    hb.setAttribute('aria-pressed', String(U.qh !== null));
+    hb.querySelector('.qf-host-name').textContent = U.qh === null ? '' : hostName(U.qh).replace(/\.local\.?$/i, '');
+    hb.title = U.qh === null ? 'Show the sessions of one machine' : `Only the sessions on ${hostName(U.qh)}`;
+    hb.setAttribute('aria-label', U.qh === null ? 'Machine: all machines' : `Machine: ${hostName(U.qh)}`);
+  }
+
+  const onHost = (x) => U.qh === null || x.host === U.qh;
+  const inState = (x) => {
+    const f = QF.find((q) => q.k === U.qf);
+    return !f || f.is(stateKey(x.a));
+  };
+
+  // qfHosts are the machines the machine filter offers: the fleet's
+  // machines, and any other one a session is on.
+  function qfHosts(found) {
+    const ids = pickerHosts().map((x) => x.id);
+    for (const x of found) if (!ids.includes(x.host)) ids.push(x.host);
+    return ids;
+  }
+
+  // qfHostBtn is the machine chip of the quick filter. It is made once and
+  // stays, so its menu keeps its anchor while the list redraws.
+  let qfHostEl = null;
+  function qfHostBtn() {
+    if (qfHostEl) return qfHostEl;
+    qfHostEl = h('button', { type: 'button', class: 'qf-chip qf-host', hidden: true, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-pressed': 'false', onclick: (ev) => hostFilterMenu(ev.currentTarget) },
+      icon('server', 'i-sm'), h('span', 'qf-host-name trunc'), icon('chevron-down', 'i-sm'));
+    return qfHostEl;
+  }
+
+  function hostFilterMenu(anchor) {
+    openMenu(anchor, (el, close) => {
+      const words = U.q.toLowerCase().split(/\s+/).filter(Boolean);
+      const found = allAgents().filter((x) => !isFinished(x.a) && matches(x, words) && inState(x));
+      const n = (id) => found.filter((x) => id === null || x.host === id).length;
+      const set = (id) => () => {
+        U.qh = id;
+        close();
+        renderSideList();
+        $('side-list').scrollTop = 0;
+      };
+      el.append(h('div', 'menu-l', 'Show the sessions on'),
+        mi({ icon: 'server', label: 'All machines', right: String(n(null)), checked: U.qh === null, onSelect: set(null) }));
+      for (const id of qfHosts(found)) {
+        el.append(mi({ icon: 'server', label: hostName(id).replace(/\.local\.?$/i, ''), sub: id ? '' : 'this machine', right: String(n(id)), checked: U.qh === id, onSelect: set(id) }));
+      }
+    }, { label: 'Filter by machine' });
+  }
+
   function renderSideList() {
     const box = $('side-list');
     if (!box) return;
@@ -867,12 +963,15 @@
     const top = box.scrollTop;
     const words = U.q.toLowerCase().split(/\s+/).filter(Boolean);
     const every = allAgents().filter((x) => matches(x, words));
-    const live = every.filter((x) => !isFinished(x.a));
-    const done = every.filter((x) => isFinished(x.a)).sort((x, y) => (y.a.updatedAtMs || 0) - (x.a.updatedAtMs || 0));
+    const found = every.filter((x) => !isFinished(x.a));
+    renderQuickFilter(found, allAgents().filter((x) => !isFinished(x.a)).length);
+    const qf = QF.find((f) => f.k === U.qf);
+    const live = found.filter((x) => onHost(x) && inState(x));
+    const done = qf ? [] : every.filter((x) => isFinished(x.a) && onHost(x)).sort((x, y) => (y.a.updatedAtMs || 0) - (x.a.updatedAtMs || 0));
     const kids = [];
 
     const waiting = live.filter((x) => x.a.state === 'needs_input');
-    if (waiting.length && !words.length) {
+    if (waiting.length && !words.length && !qf && U.qh === null) {
       // Phones have no sidebar link to the permissions: the card leads there.
       const asks = waiting.reduce((n, x) => n + (x.a.permissions || []).length, 0);
       kids.push(h('section', { class: 'attn', 'aria-label': 'Sessions that need you' },
@@ -886,7 +985,7 @@
 
     if (!S.snapshotDone && !S.agents.size) kids.push(h('p', 'side-empty', 'Loading…'));
     else if (!live.length && !done.length) {
-      kids.push(h('p', 'side-empty', words.length ? `No session matches “${U.q}”.` : admin ? 'No sessions yet. Start one with New session.' : 'No sessions yet.'));
+      kids.push(h('p', 'side-empty', words.length ? `No session${qf ? ' under ' + qf.label : ''}${U.qh !== null ? ' on ' + hostName(U.qh) : ''} matches “${U.q}”.` : qf ? qf.none.replace(/\.$/, U.qh !== null ? ` on ${hostName(U.qh)}.` : '.') : U.qh !== null ? `No session runs on ${hostName(U.qh)}.` : admin ? 'No sessions yet. Start one with New session.' : 'No sessions yet.'));
     }
 
     for (const g of groupsOf(live)) {

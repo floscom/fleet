@@ -519,6 +519,41 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .search input:focus-visible { outline: none; }
 .search kbd { font-size: 10.5px; padding: 2px 5px; }
 
+/* The quick filter: one row of state chips that scrolls sideways
+   when the sidebar is narrow. */
+.qf {
+  display: flex; gap: 4px; flex: none;
+  padding: 0 10px 6px;
+  overflow-x: auto; scrollbar-width: none;
+}
+.qf::-webkit-scrollbar { display: none; }
+.qf[hidden] { display: none; }
+.qf-chip {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 26px; padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: 12px; font-weight: 550;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+@media (hover: hover) { .qf-chip:hover { color: var(--fg); border-color: var(--line-ctl); } }
+.qf-n { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--fg-3); }
+.qf-needs .qf-n { color: var(--amber); }
+.qf-working .qf-n { color: var(--blue); }
+.qf-limit .qf-n { color: var(--orange); }
+.qf-states { display: contents; }
+/* The machine chip leads the row: an icon alone until a machine is
+   picked, then its name too. */
+.qf-host { max-width: 140px; gap: 2px; padding: 0 5px 0 7px; }
+.qf-host-name:empty { display: none; }
+.qf-host[hidden] { display: none; }
+.qf-host .i { width: 13px; height: 13px; flex: none; color: var(--fg-3); }
+.qf-host[aria-pressed="true"] .i { color: inherit; }
+.qf-host-name { min-width: 0; }
+.qf-chip[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.qf-chip[aria-pressed="true"] .qf-n { color: inherit; opacity: 0.7; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; }
 
 /* Sessions that wait for you, on top of the list. */
@@ -781,6 +816,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 @media (max-width: 639px) {
   .side-head { height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 10px 0 16px; }
   .side-tools { padding: 2px 12px 6px; }
+  .qf { padding: 0 12px 6px; }
   .search { height: 40px; border-radius: 12px; }
   .search input { font-size: 16px; }
   .rows { padding: 0 8px; }
@@ -2277,7 +2313,7 @@ html, body { overscroll-behavior: none; }
 /* The app's chrome is no text to select, and a long press on a session
    opens no link preview. */
 :is(.side-head, .topbar, .insp-h, .row, .attn-item, .tab, .btn, .icon-btn, .cpick, .ctx-chip, .mi, .key, .send,
-  .start-btn, .stop-btn, .newbar, .seg, .act-sum, .step-row, .grp-h, .foot-machines, .side-foot, .file-row, .tree-row, .recent-chip) {
+  .start-btn, .stop-btn, .newbar, .seg, .qf, .act-sum, .step-row, .grp-h, .foot-machines, .side-foot, .file-row, .tree-row, .recent-chip) {
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
 }
@@ -2311,6 +2347,7 @@ html, body { overscroll-behavior: none; }
   .grp-toggle { height: 40px; }
   .step-row { min-height: 44px; }
   .btn.sm, .seg button, .recent-chip { min-height: 40px; }
+  .qf-chip { height: 34px; padding: 0 12px; }
   .tree-row { min-height: 40px; }
   .codev-h .btn { height: 32px; padding: 0 12px; }
   .switch::before { content: ""; position: absolute; inset: -11px -4px; }
