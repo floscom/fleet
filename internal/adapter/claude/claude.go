@@ -196,11 +196,12 @@ var setupPrompts = []struct{ text, detail string }{
 }
 
 // dialogHint is one of the " · "-separated hints on the last line of every
-// Claude dialog: questions ("Enter to select · ↑/↓ to navigate · Esc to
-// cancel"), permissions ("Esc to cancel · Tab to amend"), menus and the
-// trust prompt. Status lines say "esc to cancel" and "esc to interrupt",
-// lower case.
-const dialogHint = "Esc to cancel"
+// Claude dialog: questions ("↑/↓ to navigate · enter to select · esc to
+// cancel"), permissions ("tab to amend · ctrl+x r to report unwanted
+// prompt · esc to cancel"), menus and the trust prompt. 2.1.280 wrote it
+// "Esc to cancel"; footer ignores case. Status lines also say "esc to
+// cancel", but next to words that are no key hints (see footer).
+const dialogHint = "esc to cancel"
 
 // footerLines is how many non-blank lines at the bottom of the screen may
 // hold a dialog's footer: below it come at most queued messages and the

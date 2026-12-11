@@ -384,18 +384,47 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 `
 )
 
+// Screens of Claude Code 2.1.345: its footers are lower case.
+const (
+	questionScreen345 = `❯ Use the AskUserQuestion tool right away to ask me one question.
+────────────────────────────────────────────────
+  Ask · Color
+  Which color?
+  ❯ 1. Red
+       Choose red.
+    2. Blue
+       Choose blue.
+    3. Type something else
+  ↑/↓ to navigate · enter to select · esc to cancel
+`
+	permissionScreen345 = `❯ Run the bash command: touch hello.txt
+  ⎿  $ touch hello.txt
+────────────────────────────────────────────────
+ Bash command
+ touch hello.txt
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /home/flo/tmp/asktest from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+`
+)
+
 func TestDialogOpen(t *testing.T) {
 	a := New("", nil).(adapter.DialogDetector)
 	for name, tc := range map[string]struct {
 		screen string
 		want   bool
 	}{
-		"question":   {questionScreen, true},
-		"permission": {permissionScreen, true},
-		"prompt":     {promptScreen, false},
-		"working":    {waitingScreen, false},
-		"trust":      {"❯ 1. Yes, I trust this folder\n  2. No, exit\n\n Enter to confirm · Esc to cancel", true},
-		"empty":      {"", false},
+		"question":           {questionScreen, true},
+		"permission":         {permissionScreen, true},
+		"prompt":             {promptScreen, false},
+		"working":            {waitingScreen, false},
+		"trust":              {"❯ 1. Yes, I trust this folder\n  2. No, exit\n\n Enter to confirm · Esc to cancel", true},
+		"question 2.1.345":   {questionScreen345, true},
+		"permission 2.1.345": {permissionScreen345, true},
+		"empty":              {"", false},
 	} {
 		if got := a.DialogOpen(tc.screen); got != tc.want {
 			t.Errorf("%s: DialogOpen = %v, want %v", name, got, tc.want)

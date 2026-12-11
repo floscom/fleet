@@ -121,6 +121,35 @@ func TestParsePicker(t *testing.T) {
 	}
 }
 
+// pickerScreen345 is the /model picker of Claude Code 2.1.345: two spaces
+// after a row's number, lower-case hints.
+const pickerScreen345 = `▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+    1.  Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
+    2.  Opus 5.5               For complex work and everyday tasks
+    3.  Fable 5.2              For your toughest challenges
+    4.  Sonnet 5.5             Most efficient for simpler tasks
+  ❯ 5.  Haiku 5.5 ✔            Fastest for quick answers
+    ▸   More models
+  ◐ Medium effort (default) ←/→ to adjust
+  Use /fast to turn on fast mode (Opus 5.5).
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel
+`
+
+func TestParsePicker345(t *testing.T) {
+	want := []string{"Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"}
+	for _, screen := range []string{pickerScreen345, withSidebar(pickerScreen345)} {
+		p, ok := parsePicker(screen)
+		if !ok || p.cursor != 4 || p.effort != "medium" || !slices.Equal(p.rows, want) {
+			t.Fatalf("picker %+v, %v", p, ok)
+		}
+		if p.row("haiku") != 4 || p.row("fable") != 2 {
+			t.Fatal("row lookup")
+		}
+	}
+}
+
 // fakeTerm plays Claude Code's prompt, /model picker and "Switch model?"
 // confirmation.
 type fakeTerm struct {

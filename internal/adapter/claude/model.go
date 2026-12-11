@@ -363,6 +363,8 @@ const (
 var (
 	// rowRe matches a row of a select: "❯ 2. Opus (1M context)  Opus 5.5 …".
 	rowRe = regexp.MustCompile(`^(❯\s+)?(\d+)\.\s+(.*)$`)
+	// rowNumRe matches a row cut off after its number: "❯ 5.".
+	rowNumRe = regexp.MustCompile(`^(❯\s+)?\d+\.$`)
 	// pickerEffortRe matches the effort line: "◐ Medium effort (default) ←/→ to adjust".
 	pickerEffortRe = regexp.MustCompile(`^\S+\s+([A-Za-z]+) effort\b.*to adjust`)
 )
@@ -388,7 +390,7 @@ func parsePicker(screen string) (picker, bool) {
 	p := picker{cursor: -1}
 	for _, l := range lines[top+1 : foot] {
 		// A row's label ends where its description starts.
-		l = column(l)
+		l = rowColumn(l)
 		if m := rowRe.FindStringSubmatch(l); m != nil {
 			if m[1] != "" {
 				p.cursor = len(p.rows)
@@ -399,6 +401,22 @@ func parsePicker(screen string) (picker, bool) {
 		}
 	}
 	return p, len(p.rows) > 0
+}
+
+// rowColumn is column for a row of a select. Since 2.1.345 the picker sets
+// a row's label two spaces after its number ("❯ 5.  Haiku 5.5 ✔"), so the
+// cut at two spaces must come after the number.
+func rowColumn(l string) string {
+	c := column(l)
+	if !rowNumRe.MatchString(c) {
+		return c
+	}
+	_, rest, _ := strings.Cut(l, c)
+	label, _, _ := strings.Cut(strings.TrimSpace(rest), "  ")
+	if label == "" {
+		return c
+	}
+	return c + " " + label
 }
 
 // parseConfirm reads the "Switch model?" dialog off the screen, if it is
@@ -428,17 +446,33 @@ func parseConfirm(screen string) (yes, ok bool) {
 }
 
 // footer returns the index of the line near the bottom of the screen whose
-// " · "-separated hints include hint, -1 if none.
+// " · "-separated hints include hint, -1 if none. Every item of a footer
+// is a key hint ("<key> to <action>"); case does not matter: 2.1.345 writes
+// "↑/↓ to navigate · enter to select · esc to cancel" where 2.1.280 wrote
+// "Enter to select · … · Esc to cancel". A status line such as "Usage
+// limit reached · continuing shortly · esc to cancel" is not a footer.
 func footer(lines []string, hint string) int {
 	for i, n := len(lines)-1, 0; i >= 0 && n < footerLines; i-- {
 		l := column(lines[i])
 		if l == "" {
 			continue
 		}
-		if slices.Contains(strings.Split(l, " · "), hint) {
+		if hintLine(l, hint) {
 			return i
 		}
 		n++
 	}
 	return -1
+}
+
+// hintLine reports whether l is a line of key hints, one of them hint.
+func hintLine(l, hint string) bool {
+	found := false
+	for _, item := range strings.Split(l, " · ") {
+		if !strings.Contains(item, " to ") {
+			return false
+		}
+		found = found || strings.EqualFold(item, hint)
+	}
+	return found
 }
