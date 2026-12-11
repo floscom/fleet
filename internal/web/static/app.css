@@ -1388,6 +1388,23 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .mach-id { flex: 1; min-width: 200px; }
 .mach-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 15px; font-weight: 650; min-width: 0; }
 .mach-name .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.mach-title { min-width: 0; overflow-wrap: anywhere; }
+.mach-own { font-size: 12.5px; font-weight: 500; }
+/* The star before the name: a quiet outline until it is on. */
+.mach-star { display: grid; place-items: center; width: 28px; height: 28px; margin: -5px -4px -5px -6px; border-radius: var(--r-sm); color: var(--fg-3); }
+.mach-star .i { width: 16px; height: 16px; }
+.mach-star.on, .mach-star-ic { color: var(--accent); }
+.mach-star-ic { width: 15px; height: 15px; }
+.mach-star:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) { .mach-star:hover { color: var(--fg); background: var(--bg-hover); } }
+.icon-btn.mach-rename { width: 28px; height: 28px; margin: -5px 0; color: var(--fg-3); }
+.icon-btn.mach-rename .i { width: 15px; height: 15px; }
+@media (hover: hover) { .icon-btn.mach-rename { opacity: 0; } .mach-h:hover .mach-rename, .mach-rename:focus-visible { opacity: 1; } }
+.mach-rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.mach-name-in { flex: 1 1 180px; max-width: 320px; height: 32px; font-weight: 600; }
+.mach-rename-hint { flex-basis: 100%; margin: 0; }
+@media (pointer: coarse) { .mach-star, .icon-btn.mach-rename { width: 36px; height: 36px; margin-top: -9px; margin-bottom: -9px; } }
+.fm-star { flex: none; width: 11px; height: 11px; color: var(--fg-3); }
 .mach-spec { margin-top: 2px; font-size: 12.5px; color: var(--fg-3); display: flex; flex-wrap: wrap; gap: 0 12px; }
 .mach-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .mach-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); border-top: 1px solid var(--line-soft); }

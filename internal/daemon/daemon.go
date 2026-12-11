@@ -184,7 +184,8 @@ func Run(ctx context.Context, opts Options) error {
 			Addr: webAddr, Source: wsrc, Log: d.log, Skills: sk, Teams: teams,
 			TokenPath: config.Path("web-token"), KeyPath: config.Path("fleet-key"), Browse: webBrowse,
 			PushKeyPath: config.Path("push-key"), PushSubsPath: config.Path("push.json"),
-			Speech: web.Speech{Endpoint: cfg.Speech.Endpoint, Model: cfg.Speech.Model},
+			LabelsPath: config.Path("machines.json"),
+			Speech:     web.Speech{Endpoint: cfg.Speech.Endpoint, Model: cfg.Speech.Model},
 		})
 		if err != nil {
 			return err

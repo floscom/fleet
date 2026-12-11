@@ -10,6 +10,7 @@
 //	devices.json       paired devices (0600)
 //	web-token          web dashboard admin token (0600, see web.LoadOrCreateToken)
 //	servers.json       daemons this machine has paired with as a client (0600)
+//	machines.json      names and stars the dashboard gives the fleet's machines
 //	agents.json        agent registry (0600)
 //	agents/<id>/       per-agent state dir (adapter files)
 //	worktrees/         git worktrees created for agents

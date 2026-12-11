@@ -208,6 +208,9 @@ type Options struct {
 	// subscriptions) enable Web Push (push.go). Empty disables it.
 	PushKeyPath  string
 	PushSubsPath string
+	// LabelsPath keeps the names and stars the dashboard gives the
+	// fleet's machines (labels.go). Empty disables them.
+	LabelsPath string
 	// Skills is this machine's shared skills, kept the same as the other
 	// daemons' holding the fleet key (skills.go). Nil shares none.
 	Skills *skills.Store
@@ -243,6 +246,8 @@ type Server struct {
 	webPort int
 	// skillKick asks skillLoop for a round now.
 	skillKick chan struct{}
+	// labels names and stars machines; nil when disabled.
+	labels *labelStore
 }
 
 // webPorts are the dashboard ports to look for on the tailnet: this
@@ -288,6 +293,14 @@ func New(opts Options) (*Server, error) {
 	s.hub = newHub(opts.Source, opts.Browse, opts.Log)
 	if s.push = newPusher(opts.PushKeyPath, opts.PushSubsPath, opts.Log); s.push != nil {
 		s.hub.notify = s.push.notify
+	}
+	if opts.LabelsPath != "" {
+		var err error
+		if s.labels, err = openLabels(opts.LabelsPath); err != nil {
+			opts.Log.Warn("machine names unreadable, starting without", "path", opts.LabelsPath, "err", err)
+			s.labels = &labelStore{path: opts.LabelsPath, m: map[string]MachineLabel{}}
+		}
+		s.hub.labels = labelsMsg(s.labels.all())
 	}
 	return s, nil
 }
@@ -830,7 +843,9 @@ type hub struct {
 	roots    []byte
 	devices  []byte
 	peers    []byte
-	peerSet  map[string]*peerEntry
+	// labels is the "labels" message: machine names and stars (labels.go).
+	labels  []byte
+	peerSet map[string]*peerEntry
 	// browsed is set once the first mDNS browse finished; "peers" messages
 	// carry it as "complete" so the browser does not take the LAN list
 	// arriving after a self-only list for newly added fleets.
@@ -976,9 +991,11 @@ func (h *hub) join(ctx context.Context) *client {
 		}
 		return bytes.Compare(entries[i].msg, entries[j].msg) < 0
 	})
-	c := &client{send: make(chan []byte, len(entries)+5+clientBuffer)}
-	for _, b := range [][]byte{hello, h.devices, h.peers, h.roots} {
-		c.send <- b
+	c := &client{send: make(chan []byte, len(entries)+6+clientBuffer)}
+	for _, b := range [][]byte{hello, h.devices, h.peers, h.labels, h.roots} {
+		if b != nil {
+			c.send <- b
+		}
 	}
 	for _, e := range entries {
 		c.send <- e.msg

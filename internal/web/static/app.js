@@ -28,6 +28,7 @@
     update: new Map(), // server id -> where its daemon stands with updates (see pollUsage)
     peerRoots: new Map(), // server id of another fleet -> its roots, for Devices
     peerWork: new Map(), // server id of another fleet -> its work folder
+    labels: {}, // server id -> {name, star}: what this dashboard calls a machine, and whether it is starred
     snapshotDone: false,
     unseen: null, // ids of the agents shown that the coming snapshot has not named yet (see resetState)
     peersSeen: false, // first complete (post-browse) peers list of this connection received
@@ -620,14 +621,26 @@
   const hostState = (id) => (id ? hostStates.get(id) || 'checking' : 'self');
   const hostUp = (st) => st === 'self' || st === 'joined';
 
-  // pickerHosts: this daemon, then the fleets on the network with a dashboard.
+  // labelOf is the name and star this dashboard gives machine id ('' is
+  // this one), from the daemon's machines.json: {} when it has none.
+  const labelOf = (id) => S.labels[id || (S.server && S.server.id) || ''] || {};
+  const starred = (id) => !!labelOf(id).star;
+  // byStar puts the starred machines first, keeping the order otherwise.
+  const byStar = (x, y) => (starred(y.id) ? 1 : 0) - (starred(x.id) ? 1 : 0);
+
+  // pickerHosts: this daemon, then the starred fleets on the network with
+  // a dashboard, then the others.
   function pickerHosts() {
     const self = S.server || {};
-    const out = [{ id: '', name: self.name || self.hostname || 'this machine' }];
+    const own = self.name || self.hostname || 'this machine';
+    const out = [];
     for (const p of S.peers) {
-      if (!p.self && p.id && p.webPort && (p.addrs || []).length) out.push({ id: p.id, name: p.name || p.host || p.id.slice(0, 8) });
+      if (!p.self && p.id && p.webPort && (p.addrs || []).length) {
+        const own = p.name || p.host || p.id.slice(0, 8);
+        out.push({ id: p.id, name: labelOf(p.id).name || own, own });
+      }
     }
-    return out;
+    return [{ id: '', name: labelOf('').name || own, own }, ...out.sort(byStar)];
   }
 
   const hostName = (id) => (pickerHosts().find((x) => x.id === id) || { name: 'that machine' }).name;
@@ -635,17 +648,38 @@
   // machines lists every machine with its state: self, joined,
   // not_joined, unreachable, checking, or nodash (seen, but without a
   // dashboard to manage it through).
+  // The starred ones come first, then this one, then the rest by name.
+  // name is what the dashboard calls it, own what it calls itself.
   function machines() {
     const out = [];
-    for (const p of [...S.peers].sort((x, y) => (y.self ? 1 : 0) - (x.self ? 1 : 0) || (x.name || '').localeCompare(y.name || ''))) {
+    for (const p of S.peers) {
       const reach = p.id && p.webPort && (p.addrs || []).length;
-      out.push({ id: p.self ? '' : p.id || '', peer: p, name: p.name || p.host || (p.id || '').slice(0, 8), state: p.self ? 'self' : reach ? hostState(p.id) : 'nodash' });
+      const own = p.name || p.host || (p.id || '').slice(0, 8);
+      const id = p.self ? '' : p.id || '';
+      out.push({ id, peer: p, name: (id || p.self ? labelOf(id).name : '') || own, own, state: p.self ? 'self' : reach ? hostState(p.id) : 'nodash' });
     }
     if (!out.some((m) => m.state === 'self')) {
       const s = S.server || {};
-      out.unshift({ id: '', peer: null, name: s.name || s.hostname || 'this machine', state: 'self' });
+      const own = s.name || s.hostname || 'this machine';
+      out.push({ id: '', peer: null, name: labelOf('').name || own, own, state: 'self' });
     }
-    return out;
+    return out.sort((x, y) => byStar(x, y) || (y.state === 'self' ? 1 : 0) - (x.state === 'self' ? 1 : 0) || x.name.localeCompare(y.name));
+  }
+
+  // setLabel names (name: '' for its own name again) or stars machine m.
+  async function setLabel(m, change) {
+    const id = m.id || (S.server && S.server.id);
+    if (!id) return false;
+    const next = { ...labelOf(m.id), ...change };
+    try {
+      const r = await api('PUT', '/api/machines/' + encodeURIComponent(id), { name: next.name || '', star: !!next.star });
+      S.labels = (r && r.labels) || {};
+      invalidate('labels');
+      return true;
+    } catch (e) {
+      toast(e.status === 404 ? 'This fleet cannot name machines yet: update it first' : `Could not change ${m.name}: ${e.message}`, 'error');
+      return false;
+    }
   }
 
   const MACHINE_STATE = {
@@ -807,7 +841,7 @@
         const g = k === 'needs_input' ? ['1', 'Needs input'] : k === 'working' || k === 'starting' ? ['2', 'Working'] : k === 'limit' ? ['3', 'Usage limit'] : ['4', 'Ready'];
         put('st:' + g[0], g[1], x);
       } else if (U.groupBy === 'machine') {
-        put('m:' + x.host, x.host ? hostName(x.host) : (S.server && S.server.name) || 'this machine', x, { machine: x.host });
+        put('m:' + x.host, hostName(x.host), x, { machine: x.host });
       } else {
         const f = folderOf(x.a);
         put('f:' + x.host + ':' + f, baseName(f) || f || 'no folder', x, { folder: f, host: x.host });
@@ -816,6 +850,7 @@
     const groups = [...map.values()];
     for (const g of groups) g.items.sort(newest);
     if (U.groupBy === 'status') groups.sort((x, y) => x.key.localeCompare(y.key));
+    else if (U.groupBy === 'machine') groups.sort((x, y) => byStar({ id: x.machine }, { id: y.machine }) || newest(x.items[0], y.items[0]));
     else groups.sort((x, y) => newest(x.items[0], y.items[0]));
     return groups;
   }
@@ -1010,7 +1045,8 @@
       end = h('span', 'fm-state', FOOT_STATE[m.state]);
     }
     return h('span', { class: 'fm' + (up ? '' : ' off'), title: say.join(' · ') },
-      h('span', MACHINE_STATE[m.state][0]), h('span', 'fm-name', m.name.replace(/\.local\.?$/i, '')), end);
+      h('span', MACHINE_STATE[m.state][0]), h('span', 'fm-name', m.name.replace(/\.local\.?$/i, '')),
+      starred(m.id) ? icon('star', 'fm-star fill') : null, end);
   }
 
   function renderSideFoot() {
@@ -8678,6 +8714,8 @@
   // dot with its name.
 
   const rootsUI = { q: new Map(), all: new Set(), confirm: '' }; // per machine: filter, all shown; root awaiting removal
+  let renaming = null; // the id of the machine whose name is being edited ('' this one), or null
+  let renameDraft = ''; // what is typed there: Devices renders again while one types
   let joinCmd = '';
   let joinTimer = 0;
 
@@ -8758,10 +8796,25 @@
     if (addrs.length) spec.push(addrs[0]);
     const url = !m.peer || p.self ? '' : peerURL(p);
     const live = allAgents().filter((x) => x.host === m.id && !isFinished(x.a)).length;
+    const star = starred(m.id);
+    const canLabel = admin && (m.id || m.state === 'self');
     const head = h('div', 'mach-h',
       h('span', 'mach-ic', icon(mac ? 'laptop' : 'server'), h('span', MACHINE_STATE[m.state][0])),
       h('div', 'mach-id',
-        h('div', 'mach-name', m.name, m.state === 'self' ? h('span', 'chip ok', 'This machine') : null,
+        renaming === m.id && canLabel ? renameForm(m) : h('div', 'mach-name',
+          canLabel ? h('button', {
+            type: 'button', class: 'mach-star' + (star ? ' on' : ''), 'aria-pressed': String(star),
+            'aria-label': `Star ${m.name}`, title: star ? 'Starred: listed first. Unstar it' : 'Star it: starred machines are listed first',
+            onclick: () => setLabel(m, { star: !star }),
+          }, icon('star', star ? 'fill' : null)) : star ? icon('star', 'mach-star-ic fill') : null,
+          h('span', 'mach-title', m.name),
+          m.name !== m.own ? h('span', { class: 'muted mach-own', title: 'What the machine calls itself' }, m.own) : null,
+          canLabel ? iconBtn('pencil', `Rename ${m.name}`, () => {
+            renaming = m.id;
+            renameDraft = labelOf(m.id).name || '';
+            renderDevices();
+          }, { cls: 'mach-rename', attrs: { 'data-focus': 'rename-btn-' + m.id } }) : null,
+          m.state === 'self' ? h('span', 'chip ok', 'This machine') : null,
           m.state === 'self' && S.server && S.server.version ? h('span', 'chip plain mono', S.server.version) : null,
           !up && m.state !== 'self' ? h('span', 'mach-state ' + (m.state === 'not_joined' ? 'warn' : m.state === 'unreachable' ? 'bad' : ''), MACHINE_STATE[m.state][1]) : null),
         h('div', 'mach-spec', spec.filter(Boolean).map((t) => h('span', null, t)))),
@@ -8796,6 +8849,47 @@
       if (admin) out.push(updateSec(m), rootsSec(m));
     }
     return h('section', { class: 'mach' + (up ? '' : m.state === 'not_joined' ? ' warn' : ' off'), 'aria-label': m.name }, out);
+  }
+
+  // renameForm edits what the dashboard calls machine m: Enter or Save
+  // keeps it, Esc or Cancel leaves it, an empty name is its own again.
+  function renameForm(m) {
+    const done = (focusBtn) => {
+      renaming = null;
+      renderDevices();
+      if (focusBtn) $('main').querySelector(`[data-focus="${CSS.escape('rename-btn-' + m.id)}"]`)?.focus();
+    };
+    const input = h('input', {
+      type: 'text', class: 'input mach-name-in', value: renameDraft, placeholder: m.own, maxlength: '64',
+      'aria-label': `Name for ${m.own}`, 'data-focus': 'rename-' + m.id, autocomplete: 'off', spellcheck: 'false',
+      oninput: (ev) => { renameDraft = ev.target.value; },
+      onkeydown: (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          done(true);
+        }
+      },
+    });
+    const form = h('form', { class: 'mach-rename-form', onsubmit: async (ev) => {
+      ev.preventDefault();
+      const name = input.value.trim().replace(/\s+/g, ' ');
+      if (name === (labelOf(m.id).name || '')) return done(true);
+      for (const el of form.elements) el.disabled = true;
+      const ok = await setLabel(m, { name: name === m.own ? '' : name });
+      if (ok) done(true);
+      else for (const el of form.elements) el.disabled = false;
+    } },
+    input,
+    h('button', { type: 'submit', class: 'btn primary sm' }, 'Save'),
+    h('button', { type: 'button', class: 'btn ghost sm', onclick: () => done(true) }, 'Cancel'),
+    h('span', 'field-hint mach-rename-hint', `Only this dashboard uses it. Empty: “${m.own}” again.`));
+    setTimeout(() => {
+      if (document.activeElement !== input && input.isConnected) {
+        input.focus();
+        input.select();
+      }
+    });
+    return form;
   }
 
   // newerRelease: whether release a (v1.2.3) is newer than release b.
@@ -10214,6 +10308,10 @@
       if (U.view === 'devices') renderDevices();
       else if (U.view === 'new' || (U.view === 'home' && !small())) renderLaunch();
     },
+    labels: () => {
+      RENDER.peers();
+      renderSideList();
+    },
     roots: () => {
       if (U.view === 'devices') renderDevices();
       if (!launch.host && launch.loaded === '') launchRootsChanged();
@@ -10286,6 +10384,10 @@
         }
         break;
       }
+      case 'labels':
+        S.labels = msg.labels || {};
+        invalidate('labels');
+        break;
       case 'roots':
         S.roots = msg.roots || [];
         S.workDir = msg.workDir || '';
@@ -10794,6 +10896,7 @@
     S.peers = s.peers || [];
     S.roots = s.roots || [];
     S.workDir = s.workDir || '';
+    S.labels = s.labels || {};
     for (const a of s.agents || []) if (a && a.id) S.agents.set(a.id, a);
     if (!getToken()) return;
     for (const [host, list] of Object.entries(s.remote || {})) {
@@ -10809,7 +10912,7 @@
     if (!S.snapshotDone) return;
     const remote = {};
     for (const [host, r] of S.remote) remote[host] = [...r.agents.values()];
-    save(SNAP_KEY, { v: SNAP_V, server: S.server, devices: S.devices, peers: S.peers, roots: S.roots, workDir: S.workDir, agents: [...S.agents.values()], remote });
+    save(SNAP_KEY, { v: SNAP_V, server: S.server, devices: S.devices, peers: S.peers, roots: S.roots, workDir: S.workDir, labels: S.labels, agents: [...S.agents.values()], remote });
   }
 
   function snapshotSoon() {
