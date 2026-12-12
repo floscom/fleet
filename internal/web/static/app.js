@@ -7735,7 +7735,10 @@
     fill(N.status, say ? h('span', null, say) : null,
       !warn ? h('span', null, shell ? 'Start opens the shell’s terminal.' : 'Without a prompt the agent starts and waits for your first message.') : null);
     N.start.disabled = !root || !launch.adapter || launch.busy || notJoined || !!problem;
-    fill(N.start, launch.busy ? 'Starting…' : 'Start', keyboard() ? h('kbd', { 'aria-hidden': 'true' }, MOD + '↵') : null);
+    const startLbl = launch.busy ? 'Starting…' : shell ? 'Open the shell' : 'Start the session';
+    N.start.setAttribute('aria-label', startLbl);
+    N.start.title = keyboard() ? `${startLbl} (${MOD}+Enter)` : startLbl;
+    fill(N.start, launch.busy ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon('arrow-up'));
     // recent folders
     const recent = launchRecent(LAUNCH_RECENT);
     fill(N.recent, recent.length ? [h('span', 'recent-l', 'Recent'), recent.map((p2) => h('button', {
@@ -8424,7 +8427,7 @@
     N.agentBtn = h('button', { type: 'button', class: 'cpick agent', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => agentMenu(ev.currentTarget) });
     N.modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchModelMenu(ev.currentTarget) });
     N.effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => launchEffortMenu(ev.currentTarget) });
-    N.start = h('button', { type: 'submit', class: 'start-btn' }, 'Start');
+    N.start = h('button', { type: 'submit', class: 'send start-btn', 'aria-label': 'Start the session' }, icon('arrow-up'));
     N.mic = micButton(N.ta, (text) => {
       save('fleet.launch.prompt', joinDraft(load('fleet.launch.prompt', '') || '', text));
       return 'the new session';
