@@ -28,8 +28,10 @@ and token, passes it the news on its tickets (answers to its questions,
 mentions, decisions) through its queue, and sends the tracker heartbeats
 while it works. The batch is acknowledged once its agents are done with
 their turn; until then it is leased, and handed out again if fleet goes
-away. Once all of an agent's tickets are done and it has been idle for
-close_after (default 1h, "off" never), fleet archives its session.
+away. Once all of an agent's tickets are done (or cancelled) and its turn
+ended, fleet ends its session on the tracker (Rome's agent session: its
+open ship asks are withdrawn); once it has also been idle for close_after
+(default 1h, "off" never), fleet archives its fleet session.
 
   [[tasks]]
   kind = "rome"
@@ -56,7 +58,10 @@ on: a project set up only there starts no sessions by itself otherwise).
 
 Sessions linked to a ticket (fleet tasks link, also fleet rome link) get a
 heartbeat each, their dialogs of questions put to people on the ticket,
-and (with comments_webhook) the comments people write on it.`,
+and (with comments_webhook) the comments people write on it. fleet ends a
+session on the tracker once it is no longer needed: idle with all its
+tickets done or cancelled, ended (archived, killed, its tmux session
+gone), or unlinked from its last ticket; fleet rome end ends one now.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
@@ -188,7 +193,7 @@ the mapped ones (unless it carries every project).`,
 	setup.Flags().StringVar(&source, "source", "", "the [[tasks]] source, when there are several")
 	setup.Flags().Uint32Var(&quiet, "quiet", 0, "minutes without a new event before a batch goes out (0: Rome's default)")
 	setup.Flags().Uint32Var(&maxWait, "max", 0, "minutes a batch waits at most (0: Rome's default)")
-	cmd.AddCommand(start, setup, newTasksLinkCmd(), newTasksUnlinkCmd(), newTasksAddCmd(), newTasksRmCmd(), newTasksMapCmd(), newTasksUnmapCmd(), newTasksSetCmd())
+	cmd.AddCommand(start, setup, newTasksLinkCmd(), newTasksUnlinkCmd(), newTasksEndCmd(), newTasksAddCmd(), newTasksRmCmd(), newTasksMapCmd(), newTasksUnmapCmd(), newTasksSetCmd())
 	return cmd
 }
 
@@ -267,9 +272,11 @@ func newTasksUnlinkCmd() *cobra.Command {
 		Use:   "unlink",
 		Short: "Unlink this session from its ticket",
 		Long: `Unlink a fleet session from the ticket it was linked to: the one this
-command runs in (FLEET_AGENT_ID), or --agent. fleet tells the tracker the
-session is idle and stops its heartbeats. A session fleet started for
-tickets stays on those; only a ticket linked to it later is unlinked.
+command runs in (FLEET_AGENT_ID), or --agent. When that was its last
+ticket, fleet ends the session on the tracker (or, on a tracker that
+cannot, tells it the session is idle) and stops its heartbeats. A session
+fleet started for tickets stays on those; only a ticket linked to it later
+is unlinked.
 Also spelled fleet rome unlink.`,
 		Example: `  fleet rome unlink`,
 		Args:    cobra.NoArgs,
@@ -292,6 +299,46 @@ Also spelled fleet rome unlink.`,
 			})
 		},
 	}
+	cmd.Flags().StringVar(&agent, "agent", "", "the agent (id or name); default: the session this runs in")
+	return cmd
+}
+
+func newTasksEndCmd() *cobra.Command {
+	var source, agent string
+	cmd := &cobra.Command{
+		Use:   "end",
+		Short: "End this session on the task tracker",
+		Long: `End a fleet session's session on the task tracker (Rome's agent session):
+the one this command runs in (FLEET_AGENT_ID), or --agent. Its open asks
+to ship are withdrawn and its ship grants stop counting. fleet sends no
+heartbeat for it until it gets new work, which starts a new session on the
+tracker. The fleet session itself goes on, linked to its tickets.
+
+fleet ends a session on its own once it is idle with all its tickets done
+or cancelled, when it ends (close_after, fleet kill, its tmux session
+gone), and when it is unlinked from its last ticket. Also spelled fleet
+rome end.`,
+		Example: `  fleet rome end
+  fleet rome end --agent rome-41`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := linkAgent(agent)
+			if err != nil {
+				return err
+			}
+			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
+				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				a, err := c.EndTaskSession(ctx, id, source)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "ended the tracker session of %s\n", a.Name)
+				return nil
+			})
+		},
+	}
+	cmd.Flags().StringVar(&source, "source", "", "the [[tasks]] source, for a session linked to no ticket when there are several")
 	cmd.Flags().StringVar(&agent, "agent", "", "the agent (id or name); default: the session this runs in")
 	return cmd
 }

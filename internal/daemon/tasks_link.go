@@ -8,7 +8,12 @@ package daemon
 //
 //   - sends the tracker a heartbeat per session (heartbeats): working while
 //     its turn goes on, waiting while it waits in a dialog, idle when the
-//     turn ended, and idle once when it is unlinked or ends;
+//     turn ended. When it is no longer needed, fleet ends its session on
+//     the tracker and stops its heartbeats (endSession): once all its
+//     tickets are done or cancelled and it is idle, when it ends (closed
+//     after close_after, killed, its tmux session gone), when it is
+//     unlinked from its last ticket, and on `fleet rome end`. A tracker
+//     that cannot end sessions is told idle instead;
 //   - puts the questions it asks in a dialog of choices (Claude's
 //     AskUserQuestion) to people on the ticket as a blocking ask
 //     (dialogOpened). The first answer wins: one given on the tracker
@@ -188,7 +193,16 @@ func (m *manager) sessionPresences(source string) map[string]tasks.Presence {
 type sessionBeat struct {
 	p  tasks.Presence
 	at time.Time
+	// ended: the session was ended on the tracker (endSession); it gets
+	// no heartbeat until it has new work. endedBusy: it was ended while it
+	// worked (fleet rome end), so its turn going on is no new work.
+	ended, endedBusy bool
+	// fails counts the failed tries to end it after it went away.
+	fails int
 }
+
+// maxEndTries is how often ending a session that went away is tried.
+const maxEndTries = 3
 
 // beatLoop sends the heartbeats and watches the asks of dialogs, every
 // taskTick, apart from the work loop: a slow tracker delays neither.
@@ -208,7 +222,8 @@ func (t *taskManager) beatLoop(ctx context.Context) {
 
 // heartbeats tells each tracker what its linked sessions do: one
 // heartbeat per session, or, where the tracker takes no sessions (or
-// session_heartbeats is false), one for the account.
+// session_heartbeats is false), one for the account. Sessions no longer
+// needed are ended (endDone).
 func (t *taskManager) heartbeats(ctx context.Context) {
 	now := time.Now()
 	for _, ts := range t.list() {
@@ -219,25 +234,57 @@ func (t *taskManager) heartbeats(ctx context.Context) {
 		sessions := ts.conf().SessionHeartbeatsOn() && now.After(ts.sessionsOff)
 		t.mu.Unlock()
 		if sessions && t.sessionBeats(ctx, ts, now) {
+			t.endDone(ctx, ts, now)
 			continue
 		}
 		t.accountBeat(ctx, ts, now)
 	}
 }
 
+// ender returns ts's tracker as a SessionEnder, nil when it cannot end
+// sessions (another tracker, an older Rome).
+func (t *taskManager) ender(ts *taskSource) tasks.SessionEnder {
+	e, ok := ts.src.(tasks.SessionEnder)
+	t.mu.Lock()
+	off := ts.endOff
+	t.mu.Unlock()
+	if !ok || off {
+		return nil
+	}
+	return e
+}
+
 // sessionBeats sends the heartbeats of ts's sessions that are due: on a
-// change, every taskBeat while not idle, idle once for a session that
-// ended or was unlinked. It reports false when the tracker refused them.
+// change, every taskBeat while not idle. A session that ended or was
+// unlinked from its last ticket is ended on the tracker, or, where the
+// tracker cannot end sessions, told idle once. A session ended on the
+// tracker gets none until it has new work. It reports false when the
+// tracker refused session heartbeats.
 func (t *taskManager) sessionBeats(ctx context.Context, ts *taskSource, now time.Time) bool {
 	ps := t.d.agents.sessionPresences(ts.conf().SourceName())
+	ender := t.ender(ts)
 	t.mu.Lock()
 	if ts.beats == nil {
 		ts.beats = map[string]sessionBeat{}
 	}
-	var due []tasks.Presence
+	var due, gone []tasks.Presence
 	for id, p := range ps {
 		old, ok := ts.beats[id]
-		if !ok && p.State != tasks.Idle || ok && (p != old.p || p.State != tasks.Idle && now.Sub(old.at) >= taskBeat) {
+		switch {
+		case ok && old.ended:
+			if p.State == tasks.Idle {
+				if old.endedBusy {
+					old.endedBusy = false
+					ts.beats[id] = old
+				}
+				continue
+			}
+			if old.endedBusy && p.Issue == old.p.Issue {
+				continue
+			}
+			// New work: a heartbeat starts a new session on the tracker.
+			due = append(due, p)
+		case !ok && p.State != tasks.Idle || ok && (p != old.p || p.State != tasks.Idle && now.Sub(old.at) >= taskBeat):
 			due = append(due, p)
 		}
 	}
@@ -245,13 +292,18 @@ func (t *taskManager) sessionBeats(ctx context.Context, ts *taskSource, now time
 		if _, ok := ps[id]; ok {
 			continue
 		}
-		if old.p.State == tasks.Idle {
+		switch {
+		case old.ended:
 			delete(ts.beats, id)
-			continue
+		case ender != nil:
+			gone = append(gone, old.p)
+		case old.p.State == tasks.Idle:
+			delete(ts.beats, id)
+		default:
+			p := old.p
+			p.State, p.Summary = tasks.Idle, ""
+			due = append(due, p)
 		}
-		p := old.p
-		p.State, p.Summary = tasks.Idle, ""
-		due = append(due, p)
 	}
 	t.mu.Unlock()
 	for _, p := range due {
@@ -273,7 +325,207 @@ func (t *taskManager) sessionBeats(ctx context.Context, ts *taskSource, now time
 		ts.beats[p.Session] = sessionBeat{p: p, at: now}
 		t.mu.Unlock()
 	}
+	for _, p := range gone {
+		err := t.endSession(ctx, ts, p.Session, false)
+		if err == nil {
+			t.mu.Lock()
+			delete(ts.beats, p.Session)
+			t.mu.Unlock()
+			t.d.log.Info("ended the tracker session of a session that ended or was unlinked", "source", ts.conf().SourceName(), "session", p.Session)
+			continue
+		}
+		t.mu.Lock()
+		if b, ok := ts.beats[p.Session]; ok && !errors.Is(err, tasks.ErrUnsupported) {
+			// ErrUnsupported: the next round tells the tracker idle.
+			if b.fails++; b.fails >= maxEndTries {
+				delete(ts.beats, p.Session)
+			} else {
+				ts.beats[p.Session] = b
+			}
+		}
+		t.mu.Unlock()
+		t.d.log.Debug("could not end the tracker session of a session that went away", "source", ts.conf().SourceName(), "session", p.Session, "err", err)
+	}
 	return true
+}
+
+// endDone ends, on the tracker, the sessions of ts that are idle with all
+// their tickets done (or cancelled): looked up as soon as a session goes
+// idle, then every taskCloseCheck while it stays idle. A session with a
+// ticket still open stays: it may wait for an answer or an approval and
+// needs its session for that.
+func (t *taskManager) endDone(ctx context.Context, ts *taskSource, now time.Time) {
+	if t.ender(ts) == nil {
+		return
+	}
+	live := t.d.agents.sessionAgents(ts.conf().SourceName())
+	t.mu.Lock()
+	if ts.endChecked == nil {
+		ts.endChecked = map[string]time.Time{}
+	}
+	var due []taskIdler
+	for _, a := range live {
+		if !a.Idle {
+			delete(ts.endChecked, a.ID)
+			continue
+		}
+		if b, ok := ts.beats[a.ID]; ok && b.ended {
+			continue
+		}
+		if last, ok := ts.endChecked[a.ID]; ok && now.Sub(last) < taskCloseCheck {
+			continue
+		}
+		ts.endChecked[a.ID] = now
+		due = append(due, a)
+	}
+	for id := range ts.endChecked {
+		if !slices.ContainsFunc(live, func(a taskIdler) bool { return a.ID == id }) {
+			delete(ts.endChecked, id)
+		}
+	}
+	t.mu.Unlock()
+	for _, a := range due {
+		cctx, cancel := context.WithTimeout(ctx, taskCallTimeout)
+		done := t.ticketsDone(cctx, ts.src, a)
+		cancel()
+		if !done || !t.d.agents.taskAgentIdle(a.ID) {
+			continue
+		}
+		log := t.d.log.With("source", a.Source, "agent", a.ID, "tickets", strings.Join(a.Keys, " "))
+		if err := t.endSession(ctx, ts, a.ID, false); err != nil {
+			log.Debug("could not end the tracker session of a session whose tickets are done", "err", err)
+			continue
+		}
+		log.Info("ended the tracker session of a session whose tickets are done")
+	}
+}
+
+// endSession ends session id of ts on the tracker and keeps its
+// heartbeats back until it has new work; busy: it is at work now. A
+// session being ended by another call is left to that one.
+func (t *taskManager) endSession(ctx context.Context, ts *taskSource, id string, busy bool) error {
+	ender := t.ender(ts)
+	if ender == nil {
+		return fmt.Errorf("%w: %s cannot end sessions", tasks.ErrUnsupported, ts.conf().SourceName())
+	}
+	t.mu.Lock()
+	if ts.ending[id] {
+		t.mu.Unlock()
+		return nil
+	}
+	if ts.ending == nil {
+		ts.ending = map[string]bool{}
+	}
+	ts.ending[id] = true
+	t.mu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, taskCallTimeout)
+	err := ender.EndSession(cctx, id)
+	cancel()
+	t.mu.Lock()
+	delete(ts.ending, id)
+	t.mu.Unlock()
+	if errors.Is(err, tasks.ErrUnsupported) {
+		t.mu.Lock()
+		ts.endOff = true
+		t.mu.Unlock()
+		t.d.log.Info("the task tracker cannot end sessions; telling it idle instead", "source", ts.conf().SourceName(), "err", err)
+	}
+	if err != nil {
+		return err
+	}
+	cur, live := t.d.agents.sessionPresences(ts.conf().SourceName())[id]
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ts.beats == nil {
+		ts.beats = map[string]sessionBeat{}
+	}
+	b := ts.beats[id]
+	if live {
+		// What it is on now, for telling new work from the turn going on.
+		b.p.Issue, b.p.Label = cur.Issue, cur.Label
+	}
+	b.p.Session, b.p.State, b.p.Summary = id, tasks.Idle, ""
+	b.at, b.ended, b.endedBusy, b.fails = time.Now(), true, busy, 0
+	ts.beats[id] = b
+	return nil
+}
+
+// endOpen ends session id of source on the tracker unless it was ended
+// already or the source sends no session heartbeats (best effort: what
+// fails here, sessionBeats tries again once the session is gone).
+func (t *taskManager) endOpen(ctx context.Context, source, id string) {
+	ts, err := t.sourceFor(source)
+	if err != nil || t.ender(ts) == nil {
+		return
+	}
+	t.mu.Lock()
+	skip := !ts.conf().SessionHeartbeatsOn() || time.Now().Before(ts.sessionsOff) || ts.beats[id].ended || ts.ending[id]
+	t.mu.Unlock()
+	if skip {
+		return
+	}
+	if err := t.endSession(ctx, ts, id, false); err != nil {
+		t.d.log.Debug("could not end the tracker session of a session closing", "source", source, "agent", id, "err", err)
+	}
+}
+
+// endNow ends the tracker session of agent ref (EndTaskSessionRequest):
+// that of the source its tickets are of, else of source.
+func (t *taskManager) endNow(ctx context.Context, ref, source string) (*fleetv1.Agent, error) {
+	id, linked, busy, err := t.d.agents.sessionOf(ref)
+	if err != nil {
+		return nil, err
+	}
+	if linked != "" {
+		source = linked
+	}
+	ts, err := t.sourceFor(source)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := ts.src.(tasks.SessionEnder); !ok {
+		return nil, errf(codeInvalid, "%s cannot end sessions", ts.conf().SourceName())
+	}
+	t.mu.Lock()
+	ts.endOff = false // asked for: try again, an older Rome may be updated
+	t.mu.Unlock()
+	if err := t.endSession(ctx, ts, id, busy); err != nil {
+		if errors.Is(err, tasks.ErrUnsupported) {
+			return nil, errf(codeInvalid, "%s cannot end sessions: update Rome", ts.conf().SourceName())
+		}
+		return nil, errf(codeInternal, "could not end the session on %s: %v", ts.conf().SourceName(), err)
+	}
+	t.d.log.Info("ended a session on the task tracker on request", "source", ts.conf().SourceName(), "agent", id)
+	return t.d.agents.agentProto(id)
+}
+
+// sessionOf returns the ID of agent ref, the source of the tickets it is
+// linked to ("" for none), and whether it is at work now.
+func (m *manager) sessionOf(ref string) (id, source string, busy bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, err := m.find(ref)
+	if err != nil {
+		return "", "", false, err
+	}
+	if a.Task != nil {
+		source = a.Task.Source
+	}
+	return a.ID, source, a.live() && !taskIdle(a), nil
+}
+
+// sessionAgents lists the live sessions linked to tickets of source,
+// started for them or linked by hand.
+func (m *manager) sessionAgents(source string) []taskIdler {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []taskIdler
+	for _, a := range m.agents {
+		if a.Task != nil && a.Task.Source == source && a.live() {
+			out = append(out, taskIdler{ID: a.ID, Source: source, Keys: slices.Clone(a.Task.keys()), Idle: taskIdle(a)})
+		}
+	}
+	return out
 }
 
 // accountBeat sends the account's heartbeat (taskPresence) when due.

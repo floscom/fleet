@@ -66,6 +66,7 @@ message ClientMessage {
     SetupTaskSourceRequest setup_task_source = 72;
     EditTasksRequest edit_tasks = 73;
     LinkTaskRequest link_task = 74;
+    EndTaskSessionRequest end_task_session = 75;
 
     // Agents
     ListAgentsRequest list_agents = 30;
@@ -133,6 +134,7 @@ message ServerMessage {
     SetupTaskSourceResponse setup_task_source = 72;
     EditTasksResponse edit_tasks = 73;
     LinkTaskResponse link_task = 74;
+    EndTaskSessionResponse end_task_session = 75;
 
     ListAgentsResponse list_agents = 30;
     RunAgentResponse run_agent = 31;
@@ -900,6 +902,24 @@ message LinkTaskRequest {
 }
 
 message LinkTaskResponse {
+  Agent agent = 1;
+}
+
+// Ends a live agent's session on the task tracker (Rome's agent session,
+// named after the agent ID in its heartbeats): its open asks to ship are
+// withdrawn and its grants stop counting. fleet sends it no heartbeat
+// until it has new work. fleet ends a session on its own once all its
+// tickets are done or cancelled, when it ends, and when it is unlinked
+// from its last ticket.
+message EndTaskSessionRequest {
+  // Agent id or name.
+  string agent = 1;
+  // The [[tasks]] source, for an agent linked to no ticket; may be empty
+  // when there is only one.
+  string source = 2;
+}
+
+message EndTaskSessionResponse {
   Agent agent = 1;
 }
 

@@ -202,6 +202,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
 | `fleet rome link <ticket> [--agent A]` / `fleet rome unlink` (also `fleet tasks link`/`unlink`) | Link a session (the one it runs in, by `FLEET_AGENT_ID`) to a ticket, or unlink it: see [linked sessions](#task-trackers). |
+| `fleet rome end [--agent A] [--source S]` (also `fleet tasks end`) | End a session's agent session in Rome now (the one it runs in, by `FLEET_AGENT_ID`): its open ship asks are withdrawn, its grants stop counting, and it gets no heartbeat until it has new work. fleet does this on its own when the session is no longer needed: see [presence](#task-trackers). |
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
@@ -612,10 +613,23 @@ Here is what happens:
 - **Presence.** fleet sends Rome one heartbeat per linked session (see
   below), every 45 s and on each change, naming the session (`session` =
   agent ID, `session_label` = its name): *working* while its turn goes on
-  ("Bash: go test"), *waiting* while it waits in a dialog, *idle* when the
-  turn ended, and idle once when it is unlinked or ends. A Rome that does
-  not take sessions (422) gets one heartbeat for the account for an hour,
-  as does every Rome with `session_heartbeats = false`.
+  ("Bash: go test"), *waiting* while it waits in a dialog, and *idle* when
+  the turn ended. A Rome that does not take sessions (422) gets one
+  heartbeat for the account for an hour, as does every Rome with
+  `session_heartbeats = false`.
+- **Ending sessions.** Once a session is no longer needed, fleet ends its
+  agent session in Rome (`POST /me/sessions/end`) rather than leaving it
+  to Rome's 30-minute timeout: its open ship asks are withdrawn and its
+  ship grants stop counting. That is when it is idle with every ticket in
+  a done status (Cancelled included; looked up as soon as its turn ends,
+  then every 5 minutes; this does not wait for `close_after`), when it
+  ends (archived after `close_after`, `fleet kill`, stopped on the
+  dashboard, its tmux session gone), when it is unlinked from its last
+  ticket, and on `fleet rome end`. A session idle with a ticket still open
+  keeps its session: it may wait for an answer, an approval or queued
+  messages. An ended session gets no heartbeat until it has new work
+  (a new turn, a new ticket linked), which starts a new session in Rome.
+  A Rome without the route is told *idle* once instead.
 
 **Linked sessions.** A session fleet started for tickets is linked to them.
 Any other session links itself with `fleet rome link ROME-17` (also

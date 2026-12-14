@@ -216,6 +216,13 @@ type taskSource struct {
 	// (tasks_link.go).
 	beats       map[string]sessionBeat
 	sessionsOff time.Time
+	// endOff: the tracker cannot end sessions (an older Rome);
+	// endChecked when endDone last looked up the tickets of an idle
+	// session, by agent ID (tasks_link.go).
+	endOff     bool
+	endChecked map[string]time.Time
+	// ending are the sessions being ended now, by agent ID.
+	ending map[string]bool
 	// setupVals are the setup values of the projects, by key, as last read.
 	setupVals map[string]map[string]string
 	// The setup on the tracker (tasks.Setuper, syncSetups): declared once
@@ -980,7 +987,8 @@ func (t *taskManager) finish(ctx context.Context) {
 
 // closeDone closes the agents whose tickets are all done once they have
 // been idle for their source's close_after. It archives them as the
-// dashboard does: the session ends, its chat and its worktree stay. An
+// dashboard does: the session ends, its chat and its worktree stay, and
+// its session on the tracker is ended (endOpen) unless it was already. An
 // agent with a ticket that is not done, or that cannot be looked up, stays.
 func (t *taskManager) closeDone(ctx context.Context) {
 	now := time.Now()
@@ -1032,6 +1040,7 @@ func (t *taskManager) closeDone(ctx context.Context) {
 			continue
 		}
 		log := t.d.log.With("source", a.Source, "agent", a.ID, "tickets", strings.Join(a.Keys, " "))
+		t.endOpen(ctx, a.Source, a.ID)
 		if _, err := t.d.agents.kill(ctx, &fleetv1.KillAgentRequest{Agent: a.ID}); err != nil {
 			log.Warn("could not close a task agent whose tickets are done", "err", err)
 			continue

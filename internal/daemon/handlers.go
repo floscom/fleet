@@ -136,6 +136,13 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 			return err
 		}
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_LinkTask{LinkTask: &fleetv1.LinkTaskResponse{Agent: a}}})
+	case *fleetv1.ClientMessage_EndTaskSession:
+		r := msg.EndTaskSession
+		a, err := d.tasks.endNow(c.ctx, r.GetAgent(), r.GetSource())
+		if err != nil {
+			return err
+		}
+		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_EndTaskSession{EndTaskSession: &fleetv1.EndTaskSessionResponse{Agent: a}}})
 	case *fleetv1.ClientMessage_StartTask:
 		a, err := d.tasks.startTask(c.ctx, msg.StartTask.GetSource(), msg.StartTask.GetKey())
 		if err != nil {

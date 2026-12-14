@@ -266,6 +266,14 @@ func (c *Client) LinkTask(ctx context.Context, agent, source, key string, unlink
 	return r.GetAgent(), err
 }
 
+// EndTaskSession ends agent's session on the task tracker of its tickets,
+// else of source ("" when there is one), and returns the agent.
+func (c *Client) EndTaskSession(ctx context.Context, agent, source string) (*fleetv1.Agent, error) {
+	r, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EndTaskSession{EndTaskSession: &fleetv1.EndTaskSessionRequest{Agent: agent, Source: source}}},
+		(*fleetv1.ServerMessage).GetEndTaskSession)
+	return r.GetAgent(), err
+}
+
 // SetupTaskSource creates the queue of task source source ("" when there
 // is one) unless it has one, and returns it.
 func (c *Client) SetupTaskSource(ctx context.Context, in *fleetv1.SetupTaskSourceRequest) (*fleetv1.SetupTaskSourceResponse, error) {
