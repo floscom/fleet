@@ -134,6 +134,20 @@ type Presence struct {
 // when the tracker takes no sessions: send one for the account instead.
 var ErrNoSessions = errors.New("the tracker takes no session in a heartbeat")
 
+// SessionEnder is a Source whose tracker keeps a record per session named
+// in heartbeats (Rome's agent sessions) and can be told that a session is
+// over. Rome otherwise keeps a session open until it hears nothing from it
+// for a while; ending it withdraws its open asks for shipping and stops
+// its grants from counting. A heartbeat naming the session after it ended
+// starts a new session.
+type SessionEnder interface {
+	// EndSession ends the open session named session (the Presence's
+	// Session). A session the tracker has no open one of (ended already,
+	// timed out) is no error; a tracker that cannot end sessions (an older
+	// Rome) returns ErrUnsupported.
+	EndSession(ctx context.Context, session string) error
+}
+
 // AskRequest is a question put to people on the tracker, on a ticket.
 type AskRequest struct {
 	Issue string

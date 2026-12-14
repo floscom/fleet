@@ -420,3 +420,59 @@ func TestSyncQueue(t *testing.T) {
 		t.Errorf("patched = %v", f.patched)
 	}
 }
+
+func TestEndSession(t *testing.T) {
+	var _ tasks.SessionEnder = (*Source)(nil)
+	type reply struct {
+		status       int
+		code, detail string
+	}
+	var (
+		mu    sync.Mutex
+		paths []string
+		names []string
+		next  reply
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+testToken {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		var body map[string]string
+		json.NewDecoder(r.Body).Decode(&body)
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		names = append(names, body["session"])
+		if next.status == 0 {
+			json.NewEncoder(w).Encode(map[string]any{"id": "ses_1", "name": body["session"], "end_reason": "agent"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(next.status)
+		json.NewEncoder(w).Encode(map[string]any{"status": next.status, "code": next.code, "detail": next.detail})
+	}))
+	t.Cleanup(srv.Close)
+	s := New("rome", srv.URL, testToken, "")
+	ctx := context.Background()
+
+	if err := s.EndSession(ctx, "claude-rome-6"); err != nil {
+		t.Fatalf("200: %v", err)
+	}
+	if paths[0] != "POST /api/v1/me/sessions/end" || names[0] != "claude-rome-6" {
+		t.Errorf("request = %s, session %q", paths[0], names[0])
+	}
+	// No open session of that name: ended already, or timed out.
+	next = reply{http.StatusNotFound, "not-found", "no open session named claude-rome-6"}
+	if err := s.EndSession(ctx, "claude-rome-6"); err != nil {
+		t.Errorf("404 not-found: %v, want nil", err)
+	}
+	// An older Rome without the route.
+	next = reply{http.StatusNotFound, "not-found", "no such endpoint: POST /api/v1/me/sessions/end"}
+	if err := s.EndSession(ctx, "claude-rome-6"); !errors.Is(err, tasks.ErrUnsupported) {
+		t.Errorf("no route: %v, want ErrUnsupported", err)
+	}
+	next = reply{http.StatusUnprocessableEntity, "validation-failed", "session is invalid"}
+	if err := s.EndSession(ctx, "bad name"); err == nil || errors.Is(err, tasks.ErrUnsupported) || !strings.Contains(err.Error(), "422") {
+		t.Errorf("422: %v, want the error", err)
+	}
+}

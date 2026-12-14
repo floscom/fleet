@@ -920,6 +920,23 @@ func (s *Source) Heartbeat(ctx context.Context, p tasks.Presence) error {
 	return err
 }
 
+// EndSession ends the agent session named session (POST /me/sessions/end).
+// A 404 not-found (no open session of that name: ended already, or timed
+// out) is no error; the 404 of a Rome without the route is
+// tasks.ErrUnsupported.
+func (s *Source) EndSession(ctx context.Context, session string) error {
+	err := s.call(ctx, http.MethodPost, "/me/sessions/end", nil, map[string]string{"session": session}, nil, beatTimeout)
+	switch {
+	case err == nil:
+		return nil
+	case isNotFound(err) && strings.Contains(err.Error(), "no such endpoint"):
+		return fmt.Errorf("%w: %v", tasks.ErrUnsupported, err)
+	case isNotFound(err):
+		return nil
+	}
+	return err
+}
+
 // maxLabel is Rome's limit on a heartbeat's session_label.
 const maxLabel = 64
 
