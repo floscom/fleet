@@ -198,7 +198,9 @@ func newTasksSetCmd() *cobra.Command {
 default). Options: ` + strings.Join(config.TaskOptions, ", ") + `.
 url, token_file, token_env, webhook and disabled restart the source;
 close_after (how long an agent whose tickets are all done may idle before
-it is archived: "1h", "30m", or "off") applies at once; the others apply
+it is archived: "1h", "30m", or "off"; its session on the tracker is ended
+as soon as its tickets are done, whatever close_after says) applies at
+once; the others apply
 to the next agents it starts. args takes several values (put
 -- before ones that start with -); the agent settings are the defaults of
 every project, which can override them (fleet tasks map).`,

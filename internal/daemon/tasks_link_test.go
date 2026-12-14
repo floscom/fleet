@@ -72,6 +72,28 @@ comments = true
 		f.get(func() { out = slices.Clone(f.beats) })
 		return out
 	}
+	ended := func() int {
+		n := 0
+		f.get(func() { n = len(f.ended) })
+		return n
+	}
+	endedLast := func() string {
+		var s string
+		f.get(func() {
+			if len(f.ended) > 0 {
+				s = f.ended[len(f.ended)-1]
+			}
+		})
+		return s
+	}
+	quiet := func(what string) {
+		t.Helper()
+		n := len(beats())
+		time.Sleep(10 * taskTick)
+		if bs := beats(); len(bs) != n {
+			t.Errorf("heartbeats %s: %v", what, bs[n:])
+		}
+	}
 	lastBeat := func(match func(map[string]any) bool) func() bool {
 		return func() bool {
 			bs := beats()
@@ -206,16 +228,19 @@ comments = true
 		t.Errorf("queue = %v, want only the person's comment (not the answer, not the service's comment)", a.GetQueue())
 	}
 
-	// Unlinked: idle once, then nothing.
+	// Unlinked from its last ticket: its session on the tracker is
+	// ended, and it gets no heartbeat.
+	if ended() != 0 {
+		t.Fatalf("sessions ended while it was linked: %v", f.ended)
+	}
 	a = link("", true)
 	if a.GetTask() != nil {
 		t.Fatalf("task after unlink = %v", a.GetTask())
 	}
-	waitFor(t, "an idle heartbeat", lastBeat(func(b map[string]any) bool { return b["state"] == "idle" && b["session"] == id }))
-	n = len(beats())
-	time.Sleep(10 * taskTick)
-	if len(beats()) != n {
-		t.Errorf("heartbeats after the idle one: %v", beats()[n:])
+	waitFor(t, "the session ended", func() bool { return endedLast() == id })
+	quiet("after the session ended")
+	if ended() != 1 {
+		t.Errorf("ended %v, want the session once", f.ended)
 	}
 
 	// The tracker hangs: the session's hooks and fleet's answers don't
@@ -235,6 +260,65 @@ comments = true
 	close(hang)
 	f.get(func() { f.hang = nil })
 	waitFor(t, "heartbeats again", lastBeat(func(b map[string]any) bool { return b["summary"] == "step 4" }))
+
+	// Its ticket done (or cancelled) while it works: the session stays
+	// until its turn ends, then is ended and gets no heartbeat while it
+	// idles.
+	f.get(func() { f.done = map[string]bool{"ROME-17": true} })
+	time.Sleep(5 * taskTick)
+	if ended() != 1 {
+		t.Fatalf("ended a session at work: %v", f.ended)
+	}
+	sendHook(c, "idle", "", false)
+	waitFor(t, "the idle session of a done ticket ended", func() bool { return ended() == 2 })
+	quiet("of an ended session")
+	// New work (a person writes to it): heartbeats again, a new session.
+	sendHook(c, "working", "more", false)
+	waitFor(t, "heartbeats for new work", lastBeat(func(b map[string]any) bool { return b["state"] == "working" && b["summary"] == "more" }))
+
+	// An idle session whose ticket is open stays: it may wait for an
+	// answer or an approval.
+	f.get(func() { f.done = nil })
+	sendHook(c, "idle", "", false)
+	waitFor(t, "an idle heartbeat", lastBeat(func(b map[string]any) bool { return b["state"] == "idle" && b["session"] == id }))
+	time.Sleep(5 * taskTick)
+	if ended() != 2 {
+		t.Fatalf("ended an idle session of an open ticket: %v", f.ended)
+	}
+
+	// fleet rome end, while it works: ended at once; its turn going on is
+	// no new work, its next turn is.
+	sendHook(c, "working", "busy", false)
+	waitFor(t, "a working heartbeat", lastBeat(func(b map[string]any) bool { return b["summary"] == "busy" }))
+	end := func(ref string) *fleetv1.Agent {
+		t.Helper()
+		return c.ok(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EndTaskSession{EndTaskSession: &fleetv1.EndTaskSessionRequest{Agent: ref}}}).GetEndTaskSession().GetAgent()
+	}
+	if got := end("claude-rome-6"); got.GetId() != id || got.GetTask().GetKey() != "ROME-17" {
+		t.Fatalf("end returned %v", got)
+	}
+	if ended() != 3 || endedLast() != id {
+		t.Fatalf("ended = %v after fleet rome end", f.ended)
+	}
+	sendHook(c, "working", "still busy", false)
+	quiet("of a session ended at work")
+	sendHook(c, "idle", "", false)
+	time.Sleep(3 * taskTick)
+	sendHook(c, "working", "next turn", false)
+	waitFor(t, "heartbeats for its next turn", lastBeat(func(b map[string]any) bool { return b["summary"] == "next turn" }))
+	c.fails(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EndTaskSession{EndTaskSession: &fleetv1.EndTaskSessionRequest{Agent: "nobody"}}}, codeNotFound)
+
+	// A Rome that cannot end sessions: unlinked, the session is told idle
+	// once instead, and fleet rome end says why it cannot.
+	f.get(func() { f.noEnd = true })
+	link("", true)
+	waitFor(t, "an idle heartbeat instead", lastBeat(func(b map[string]any) bool { return b["state"] == "idle" && b["session"] == id }))
+	quiet("after the idle one")
+	c.fails(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_EndTaskSession{EndTaskSession: &fleetv1.EndTaskSessionRequest{Agent: id}}}, codeInvalid)
+	if ended() != 3 {
+		t.Errorf("ended = %v on a Rome without the route", f.ended)
+	}
+	link("ROME-17", false)
 
 	// A tracker without sessions gets one heartbeat for the account.
 	f.get(func() { f.noSessions = true })

@@ -1223,6 +1223,25 @@ effort the adapter does not offer);
   tracker, several sources and none named); `UNAVAILABLE` (the source is disabled, has no token, or the
   tracker refuses it); the errors of `RunAgentRequest`.
 
+**`EndTaskSessionRequest{agent, source}` → `EndTaskSessionResponse{agent}`**
+
+- Ends the session of `agent` (ID or name) on the task tracker now (Rome:
+  `POST /me/sessions/end` with the agent ID, the session its heartbeats
+  name): its open ship asks are withdrawn and its ship grants stop
+  counting. The fleet session goes on; the daemon sends it no heartbeat
+  until it has new work (its next turn, a ticket linked), which starts a
+  new session on the tracker. `source` is used for an agent linked to no
+  ticket, and may be empty when there is one. No open session on the
+  tracker is no error.
+- The daemon ends a linked session on its own once it is idle with every
+  ticket done (Rome's done category, Cancelled included), when it ends
+  (archived after `close_after`, killed, its tmux session gone), and when
+  it is unlinked from its last ticket.
+- Errors: `NOT_FOUND` (no such agent or source); `INVALID_ARGUMENT` (the
+  tracker cannot end sessions: another kind, or a Rome without the
+  route); `UNAVAILABLE` (the source is disabled or has no token);
+  `INTERNAL` (the tracker failed).
+
 `Agent.title` is what the conversation is about, for clients to list
 sessions by: the title the agent CLI gave it (Claude Code writes one into
 its transcript; the latest counts), else the start of the first message

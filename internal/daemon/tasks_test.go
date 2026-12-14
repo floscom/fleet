@@ -70,6 +70,10 @@ type fakeTracker struct {
 	// before sessions. hang, when set, holds heartbeats until it closes.
 	noSessions bool
 	hang       chan struct{}
+	// ended are the sessions ended (POST /me/sessions/end), in order;
+	// noEnd: that route is missing, as in a Rome from before it.
+	ended []string
+	noEnd bool
 	// asks are the asks created (by id: their body, plus state and
 	// answer), withdrawn the ids withdrawn.
 	asks      map[string]map[string]any
@@ -262,6 +266,13 @@ func (f *fakeTracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"items": items, "next_cursor": nil})
+	case p == "/api/v1/me/sessions/end" && f.noEnd:
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]any{"status": 404, "code": "not-found", "detail": "no such endpoint: POST " + p})
+	case p == "/api/v1/me/sessions/end":
+		name, _ := body["session"].(string)
+		f.ended = append(f.ended, name)
+		json.NewEncoder(w).Encode(map[string]any{"id": "ses_1", "name": name, "end_reason": "agent"})
 	case p == "/api/v1/me/heartbeat":
 		if _, ok := body["session"]; ok && f.noSessions {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -816,10 +827,26 @@ path = %q
 	f.get(func() { f.done["ROME-1"], f.done["ROME-3"] = true, true })
 	idle(a)
 
-	// One ticket of a is not done, and b is at work: both stay.
+	ended := func(id string) int {
+		n := 0
+		f.get(func() {
+			for _, s := range f.ended {
+				if s == id {
+					n++
+				}
+			}
+		})
+		return n
+	}
+
+	// One ticket of a is not done, and b is at work: both stay, and so
+	// do their sessions on the tracker.
 	time.Sleep(3 * closeAfter)
 	if !live(a.GetId()) || !live(b.GetId()) {
 		t.Fatalf("closed an agent too soon: a = %v, b = %v", agent(a.GetId()), agent(b.GetId()))
+	}
+	if ended(a.GetId())+ended(b.GetId()) != 0 {
+		t.Fatalf("ended sessions with a ticket open or at work: %v", f.ended)
 	}
 
 	// Its last ticket done, a is archived: ended and still listed.
@@ -831,6 +858,10 @@ path = %q
 	if !live(b.GetId()) {
 		t.Error("closed b while it works")
 	}
+	// Its session on the tracker was ended, once.
+	if n := ended(a.GetId()); n != 1 {
+		t.Errorf("a's session ended %d times, want 1 (%v)", n, f.ended)
+	}
 
 	// b idles: it is closed only once it idled for close_after.
 	idle(b)
@@ -839,6 +870,10 @@ path = %q
 		t.Error("closed b before it idled for close_after")
 	}
 	waitFor(t, "b archived", func() bool { return !live(b.GetId()) })
+	time.Sleep(3 * taskTick)
+	if n := ended(b.GetId()); n != 1 {
+		t.Errorf("b's session ended %d times, want 1 (%v)", n, f.ended)
+	}
 
 	// With close_after off, an idle agent of a done ticket stays; set again
 	// (it applies at once), it is closed.
@@ -857,6 +892,23 @@ path = %q
 	}
 	setCloseAfter("400ms")
 	waitFor(t, "d archived", func() bool { return !live(d.GetId()) })
+
+	// Killed at work on a ticket that is open, its session is ended too.
+	f.send(f.assigned("ROME-5"))
+	var k *fleetv1.Agent
+	waitFor(t, "an agent for ROME-5", func() bool { k = taskAgent("ROME-5"); return k != nil })
+	waitFor(t, "a heartbeat of ROME-5's session", func() bool {
+		var ok bool
+		f.get(func() {
+			ok = slices.ContainsFunc(f.beats, func(b map[string]any) bool { return b["session"] == k.GetId() })
+		})
+		return ok
+	})
+	if ended(k.GetId()) != 0 {
+		t.Fatalf("ended the session of an agent at work: %v", f.ended)
+	}
+	c.ok(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_KillAgent{KillAgent: &fleetv1.KillAgentRequest{Agent: k.GetId()}}})
+	waitFor(t, "the killed agent's session ended", func() bool { return ended(k.GetId()) == 1 })
 }
 
 // TestTasksSetup: fleet asks the tracker for each project's folder, works a
