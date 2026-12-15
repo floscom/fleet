@@ -267,8 +267,9 @@ func holds(path, got string) bool {
 // Routes
 
 // apiHandler routes /api/. /api/session, /api/nonce, /api/unlock and
-// /api/hello are open; the rest needs the admin token, or a request signed with the fleet
-// key (see peers.go), which reaches this daemon's own routes only.
+// /api/hello are open; the rest needs the admin token, a link signed for
+// one file (raw.go), or a request signed with the fleet key (see peers.go),
+// which reaches this daemon's own routes only.
 func (s *Server) apiHandler() http.Handler {
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/fs", s.apiListDir)
@@ -297,6 +298,7 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("GET /api/agents/{id}/media", s.apiMedia)
 	admin.HandleFunc("GET /api/agents/{id}/files", s.apiFiles)
 	admin.HandleFunc("GET /api/agents/{id}/file", s.apiFile)
+	admin.HandleFunc("GET /api/agents/{id}/raw", s.apiRaw)
 	admin.HandleFunc("GET /api/agents/{id}/dir", s.apiDir)
 	admin.HandleFunc("POST /api/agents/{id}/send", s.apiSendFile)
 	admin.HandleFunc("POST /api/agents/{id}/answer", s.apiAnswer)
@@ -331,6 +333,7 @@ func (s *Server) apiHandler() http.Handler {
 	browser.HandleFunc("/api/hosts/{id}/{rest...}", s.apiHost)
 	browser.HandleFunc("GET /api/peers", s.apiPeers)
 	browser.HandleFunc("POST /api/send", s.apiSend)
+	browser.HandleFunc("POST /api/links", s.apiLink)
 	s.teamRoutes(browser)
 	browser.Handle("/", admin)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -346,7 +349,7 @@ func (s *Server) apiHandler() http.Handler {
 			s.apiHello(w, r)
 			return
 		}
-		token := s.hasToken(r)
+		token := s.hasToken(r) || s.linked(r)
 		peer := false
 		if !token && isPeerRequest(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path))

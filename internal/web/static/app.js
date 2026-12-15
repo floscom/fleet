@@ -6886,7 +6886,7 @@
     again: false,
     timer: 0, // a search typed or files written: waits for a pause
     open: null, // the file shown
-    shown: null, // its content: {path, rel, size, mtimeMs, type, text, data, big}
+    shown: null, // its content: {path, rel, size, mtimeMs, type, text, data, big}; big: links instead of data (see linkFile)
     seq: 0, // file reads: only the latest is shown
     url: '', // object URL of the video or audio shown
     sendNote: null, // {text, kind} of the last send
@@ -7290,12 +7290,30 @@
     try {
       const r = await api('GET', chatAPI('file?' + new URLSearchParams({ path: f.path })));
       if (seq !== files.seq) return;
+      if (r.big) await linkFile(r);
+      if (seq !== files.seq) return;
       files.shown = r;
     } catch (e) {
       if (seq !== files.seq) return;
       files.shown = { error: e.message };
     }
     renderFileView();
+  }
+
+  // linkFile adds the links to a file too big to load here: url to play or
+  // open it, saveURL to save it, or why there are none.
+  async function linkFile(r) {
+    try {
+      const l = await api('POST', '/api/links', { host: chat.host || '', agent: chat.id, path: r.path });
+      // Its first byte tells whether they work: a machine with an older
+      // fleet has no such route.
+      const res = await fetch(l.url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', credentials: 'omit' });
+      if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `request failed (${res.status})`);
+      if (res.body) res.body.cancel().catch(() => {});
+      Object.assign(r, { url: l.url, saveURL: l.download });
+    } catch (e) {
+      r.why = e.message;
+    }
   }
 
   function closeFile() {
@@ -7306,6 +7324,12 @@
   }
 
   function revokeFileURL() {
+    // A player taken off the page would keep its stream open for a while.
+    const av = insp.panes && insp.panes.files.view.querySelector('video, audio');
+    if (av) {
+      av.removeAttribute('src');
+      av.load();
+    }
     if (files.url) URL.revokeObjectURL(files.url);
     files.url = '';
   }
@@ -7317,7 +7341,7 @@
     const r = files.shown;
     const when = r && r.mtimeMs ? new Date(r.mtimeMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
     const sendBtn = h('button', { type: 'button', class: 'btn sm', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => sendMenu(ev.currentTarget) }, icon('send'), 'Send to');
-    const off = !r || r.error || r.big ? true : null;
+    const off = !r || r.error || (r.big && !r.url) ? true : null;
     const view = iconBtn('external', 'Open in a new tab', openFileTab, { attrs: { disabled: off } });
     const dl = iconBtn('download', 'Download', downloadFile, { attrs: { disabled: off } });
     fill(p.view,
@@ -7332,7 +7356,7 @@
   // code highlighted with line numbers), a PDF, a video or a sound.
   function filePreview(r, name) {
     const type = (r.type || '').split(';')[0].trim().toLowerCase();
-    if (r.big) return h('p', 'empty-note', `${fmtSize(r.size)}: too large to open here.`);
+    if (r.big) return bigPreview(r, type, name);
     if (IMG_TYPE.test(type) && (!r.text || type === 'image/svg+xml')) {
       const src = `data:${type};base64,${r.data}`;
       return h('div', 'file-img', h('img', { src, alt: name, onclick: () => openImage(src) }));
@@ -7355,9 +7379,29 @@
     }
     if (/^(?:video|audio)\//.test(type)) {
       files.url ||= URL.createObjectURL(new Blob([b64bytes(r.data)], { type }));
-      return h(type.startsWith('video/') ? 'video' : 'audio', { controls: true, playsinline: true, preload: 'metadata', src: files.url });
+      return player(type, files.url);
     }
     return h('p', 'empty-note', `${type || 'A binary file'}: no preview here, download it to open it.`);
+  }
+
+  // bigPreview shows a file too big to load here: a video, a sound or an
+  // image comes from its link as it is needed.
+  function bigPreview(r, type, name) {
+    if (!r.url) return h('p', 'empty-note', `${fmtSize(r.size)}: too large to open here${r.why ? ` (${r.why})` : ''}.`);
+    if (!r.text && /^(?:video|audio)\//.test(type)) return player(type, r.url);
+    if (!r.text && IMG_TYPE.test(type)) return h('div', 'file-img', h('img', { src: r.url, alt: name, onclick: () => openImage(r.url) }));
+    return h('p', 'empty-note', `${fmtSize(r.size)}: too large to show here. Open it in a new tab or download it.`);
+  }
+
+  function player(type, src) {
+    const video = type.startsWith('video/');
+    const el = h(video ? 'video' : 'audio', { controls: true, playsinline: true, preload: 'metadata', src });
+    el.addEventListener('error', () => {
+      if (!el.error || !el.isConnected) return;
+      const cannot = el.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || el.error.code === MediaError.MEDIA_ERR_DECODE;
+      el.replaceWith(h('p', 'empty-note', cannot ? `This browser cannot play this ${video ? 'video' : 'sound'}: download it to open it.` : 'Loading it broke off: go back and open it again.'));
+    });
+    return el;
   }
 
   // sendMenu offers the fleet's other machines to send the file shown to
@@ -7402,7 +7446,11 @@
   const TAB_SAFE = /^(?:application\/pdf|image\/(?:png|jpe?g|gif|webp|avif|bmp)|video\/.+|audio\/.+)$/;
   function openFileTab() {
     const r = files.shown;
-    if (!r || r.big || r.error) return;
+    if (!r || r.error) return;
+    if (r.big) {
+      if (r.url) openOut(new URL(r.url, location.href).href);
+      return;
+    }
     const type = (r.type || '').split(';')[0].trim().toLowerCase();
     const as = TAB_SAFE.test(type) ? type : r.text ? 'text/plain;charset=utf-8' : 'application/octet-stream';
     const url = URL.createObjectURL(new Blob([b64bytes(r.data)], { type: as }));
@@ -7415,8 +7463,14 @@
   // never finishes in the app on the home screen.
   function downloadFile() {
     const r = files.shown;
-    if (!r || r.big || r.error) return;
+    if (!r || r.error) return;
     const name = baseName(r.path);
+    if (r.big) {
+      // Too big for the share sheet: on iOS Safari downloads it.
+      if (r.saveURL && IOS) openOut(new URL(r.saveURL, location.href).href);
+      else if (r.saveURL) saveLink(r.saveURL, name);
+      return;
+    }
     const bytes = b64bytes(r.data);
     if (IOS && navigator.canShare) {
       const file = new File([bytes], name, { type: (r.type || '').split(';')[0].trim() || 'application/octet-stream' });
@@ -7428,11 +7482,15 @@
       }
     }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-    const a = h('a', { href: url, download: name, hidden: true });
+    saveLink(url, name);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  function saveLink(href, name) {
+    const a = h('a', { href, download: name, hidden: true });
     document.body.append(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
   // ---- the terminal: its screen, polled while the panel's terminal tab
@@ -11639,7 +11697,7 @@
   // would show it in a sheet over the app: Safari takes it instead. Only
   // https: iOS knows no x-safari-http, plain http stays in the sheet.
   function openOut(href) {
-    if (standalone() && /^https:/i.test(href)) location.assign('x-safari-' + href);
+    if (IOS && standalone() && /^https:/i.test(href)) location.assign('x-safari-' + href);
     else window.open(href, '_blank', 'noopener,noreferrer');
   }
 

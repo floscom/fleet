@@ -22,6 +22,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -238,6 +239,8 @@ type Server struct {
 	// nonces and peerHTTP serve requests between daemons (peers.go).
 	nonces   nonces
 	peerHTTP *http.Client
+	// linkKey signs links to files (raw.go), anew with each start.
+	linkKey [32]byte
 	// push sends notifications; nil when disabled.
 	push *pusher
 	// written remembers the files agents wrote (files.go).
@@ -287,6 +290,9 @@ func New(opts Options) (*Server, error) {
 		}
 	}
 	s := &Server{opts: opts, host: strings.ToLower(host), peerHTTP: newPeerClient(), skillKick: make(chan struct{}, 1)}
+	if _, err := rand.Read(s.linkKey[:]); err != nil {
+		return nil, err
+	}
 	if hn, err := os.Hostname(); err == nil {
 		s.hostname = firstLabel(hn)
 	}

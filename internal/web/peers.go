@@ -228,7 +228,7 @@ func forwardable(method, rest string) bool {
 		case "session", "fs", "adapters", "usage", "host", "update", "roots", "repos", "agents", "workflows":
 			return true
 		}
-		return agentRoute(rest, "chat", "screen", "permissions", "workflows", "image", "media", "files", "file", "dir", "pull") || workflowChatRoute(rest, "chat", "image")
+		return agentRoute(rest, "chat", "screen", "permissions", "workflows", "image", "media", "files", "file", "raw", "dir", "pull") || workflowChatRoute(rest, "chat", "image")
 	case http.MethodPost:
 		return rest == "fs" || rest == "roots" || rest == "repos/clone" || rest == "agents" || rest == "uploads" || rest == "update" || rest == "pulls/refresh" || rest == "transcribe" || agentRoute(rest, "input", "interrupt", "answer", "permit", "model", "note", "queue", "secrets", "stop", "merge", "git", "send", "resume")
 	case http.MethodPut, http.MethodDelete:
@@ -372,7 +372,19 @@ func (s *Server) apiHost(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), forwardTimeout(r.Method, rest))
 	defer cancel()
-	status, reply, err := s.forwardBody(ctx, p, key, r.Method, uri, out)
+	var (
+		status int
+		reply  []byte
+	)
+	if r.Method == http.MethodGet && agentRoute(rest, "raw") {
+		path, _, _ := strings.Cut(uri, "?")
+		var done bool
+		if done, status, reply, err = s.relayRaw(w, r, p, key, rawURI(path, r.URL.Query())); done {
+			return
+		}
+	} else {
+		status, reply, err = s.forwardBody(ctx, p, key, r.Method, uri, out)
+	}
 	switch {
 	case errors.Is(err, errNotJoined) || status == http.StatusUnauthorized:
 		writeJSON(w, http.StatusForbidden, map[string]any{
@@ -412,24 +424,57 @@ func (s *Server) forward(ctx context.Context, p Peer, key, method, uri string, b
 
 // forwardBody is forward with a body that may be streamed.
 func (s *Server) forwardBody(ctx context.Context, p Peer, key, method, uri string, body outBody) (int, []byte, error) {
+	resp, err := s.forwardOpen(ctx, p, key, method, uri, body, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	return readReply(resp)
+}
+
+// readReply reads the JSON reply of another daemon.
+func readReply(resp *http.Response) (int, []byte, error) {
+	reply, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerReply+1))
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(reply) > maxPeerReply {
+		return 0, nil, errors.New("reply too large")
+	}
+	if !json.Valid(reply) && resp.StatusCode == http.StatusNotFound {
+		// A daemon older than the route: its mux's plain-text 404.
+		return http.StatusNotFound, []byte(`{"error":"not supported by the fleet version there"}`), nil
+	}
+	if !json.Valid(reply) && resp.StatusCode != http.StatusNoContent {
+		return 0, nil, fmt.Errorf("status %d without a JSON reply", resp.StatusCode)
+	}
+	return resp.StatusCode, reply, nil
+}
+
+// forwardOpen is forwardBody with extra request headers, returning the
+// reply unread: the caller closes its body.
+func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri string, body outBody, extra http.Header) (*http.Response, error) {
 	var lastErr error
 	for _, a := range p.Addrs {
 		base := "http://" + net.JoinHostPort(a, strconv.Itoa(p.WebPort))
 		nonce, err := s.peerNonce(ctx, base)
 		if err != nil {
 			if errors.Is(err, errNotJoined) || ctx.Err() != nil {
-				return 0, nil, err
+				return nil, err
 			}
 			lastErr = err
 			continue // address not reachable from here: try the next one
 		}
 		req, err := http.NewRequestWithContext(ctx, method, base+uri, body.r)
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		req.ContentLength = body.size
 		if body.size == 0 {
 			req.Body = http.NoBody
+		}
+		for k, v := range extra {
+			req.Header[k] = v
 		}
 		mac := peerMACSum(key, p.ID, nonce, method, req.URL.RequestURI(), body.sum)
 		req.Header.Set("Authorization", peerScheme+nonce+"."+hex.EncodeToString(mac))
@@ -449,29 +494,14 @@ func (s *Server) forwardBody(ctx context.Context, p Peer, key, method, uri strin
 		// Not retried on another address: the request may have been applied.
 		resp, err := client.Do(req)
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
-		defer resp.Body.Close()
-		reply, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerReply+1))
-		if err != nil {
-			return 0, nil, err
-		}
-		if len(reply) > maxPeerReply {
-			return 0, nil, errors.New("reply too large")
-		}
-		if !json.Valid(reply) && resp.StatusCode == http.StatusNotFound {
-			// A daemon older than the route: its mux's plain-text 404.
-			return http.StatusNotFound, []byte(`{"error":"not supported by the fleet version there"}`), nil
-		}
-		if !json.Valid(reply) && resp.StatusCode != http.StatusNoContent {
-			return 0, nil, fmt.Errorf("status %d without a JSON reply", resp.StatusCode)
-		}
-		return resp.StatusCode, reply, nil
+		return resp, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no address")
 	}
-	return 0, nil, lastErr
+	return nil, lastErr
 }
 
 // peerNonce gets a nonce from the dashboard at base. A daemon without a

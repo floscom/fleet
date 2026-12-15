@@ -805,7 +805,9 @@ Once a session is open:
   typing a name move through it. Click a file to preview it (images/video/audio
   play, markdown renders, code is highlighted), save it (on an iPhone or
   iPad through the share sheet: *Save to Files*, or an app that opens it),
-  or send it to another machine in the fleet.
+  or send it to another machine in the fleet. A file over 16 MB is streamed,
+  whatever its size: a video plays and seeks right away, also one on another
+  machine, and an iPhone or iPad saves it through Safari.
 - **Questions** — Claude's AskUserQuestion shows as a form above the
   message box: pick an option (or several, where allowed), type your own,
   add a note. Sending a chat message instead has Claude read it, same as
@@ -1257,6 +1259,10 @@ Honest limits:
   rejoining every machine (delete `~/.fleet/fleet-key`, `fleet web`,
   `fleet start --join` on the others). Inter-daemon requests are signed
   but also plain HTTP.
+- **A link to a file over 16 MB needs no token.** Players, new tabs and
+  downloads cannot send one, so the dashboard signs a link for that one
+  file. Whoever has it can read the file for 24 hours, or until the daemon
+  restarts or you run `fleet web --rotate`.
 - **Secrets shared with agents cross the dashboard's plain HTTP** like
   everything else an unlocked browser sends, and between machines the
   signed but unencrypted inter-daemon requests. Share them over a trusted

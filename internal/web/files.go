@@ -4,6 +4,7 @@ package web
 //
 //	GET /api/agents/{id}/files         what it wrote and changed (see apiFiles)
 //	GET /api/agents/{id}/file?path=P   one of them, its content (see apiFile)
+//	GET /api/agents/{id}/raw?path=P    the same as it is, any size (see raw.go)
 //	GET /api/agents/{id}/dir?path=P    one folder, for the tree (see dir.go)
 //
 // An agent's files are those its tool calls wrote (transcript.Entry.Files,
@@ -37,8 +38,9 @@ const (
 	// maxFiles caps the files a reply lists, maxFound its search hits.
 	maxFiles = 500
 	maxFound = 200
-	// maxFile is the largest file served with its content: in base64 it
-	// still fits a reply relayed from another fleet (maxPeerReply).
+	// maxFile is the largest file apiFile serves with its content: in
+	// base64 it still fits a reply relayed from another fleet
+	// (maxPeerReply). Larger ones are streamed (raw.go).
 	maxFile = 16 << 20
 	// filesScan bounds the transcript bytes one request reads for the
 	// files written; the next request reads on.
@@ -180,48 +182,13 @@ type fileReply struct {
 // or one it wrote. JSON with the content in base64, like every reply a
 // fleet forwards from another (see peers.go).
 func (s *Server) apiFile(w http.ResponseWriter, r *http.Request) {
-	p := r.URL.Query().Get("path")
-	if !filepath.IsAbs(p) {
-		writeError(w, http.StatusBadRequest, "path must be absolute")
-		return
-	}
-	p = filepath.Clean(p)
-	c, err := s.opts.Source.Chat(r.PathValue("id"))
-	if err != nil {
-		s.writeSourceError(w, err)
-		return
-	}
-	ok, err := s.fileOf(c, p)
-	if err != nil {
-		s.writeSourceError(w, err)
-		return
-	}
-	if !ok {
-		writeError(w, http.StatusNotFound, "not a file of this session")
-		return
-	}
-	// Looked at before it is opened: opening a named pipe would wait for
-	// a writer.
-	fi, err := os.Stat(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		writeError(w, http.StatusNotFound, "the file is gone")
-		return
-	}
-	if err != nil {
-		s.writeSourceError(w, err)
-		return
-	}
-	if !fi.Mode().IsRegular() {
-		writeError(w, http.StatusBadRequest, "not a regular file")
-		return
-	}
-	f, err := os.Open(p)
+	f, fi, c, err := s.openFile(r)
 	if err != nil {
 		s.writeSourceError(w, err)
 		return
 	}
 	defer f.Close()
-	dir := agentDir(c)
+	p, dir := f.Name(), agentDir(c)
 	reply := fileReply{File: File{Path: p, Rel: relPath(dir, p), Size: fi.Size(), MTimeMs: fi.ModTime().UnixMilli()}}
 	limit := int64(maxFile)
 	if reply.Big = fi.Size() > maxFile; reply.Big {
@@ -232,15 +199,60 @@ func (s *Server) apiFile(w http.ResponseWriter, r *http.Request) {
 		s.writeSourceError(w, err)
 		return
 	}
-	reply.Type = mime.TypeByExtension(filepath.Ext(p))
-	if reply.Type == "" {
-		reply.Type = http.DetectContentType(data)
-	}
+	reply.Type = typeOf(p, data)
 	reply.Text = isText(data, reply.Big)
 	if !reply.Big {
 		reply.Data = data
 	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+// openFile opens the file of an agent a request names (path=P, absolute),
+// one fileOf allows. The caller closes it; its name is the clean path.
+func (s *Server) openFile(r *http.Request) (*os.File, fs.FileInfo, Chat, error) {
+	fail := func(err error) (*os.File, fs.FileInfo, Chat, error) { return nil, nil, Chat{}, err }
+	p := r.URL.Query().Get("path")
+	if !filepath.IsAbs(p) {
+		return fail(&Error{http.StatusBadRequest, "path must be absolute"})
+	}
+	p = filepath.Clean(p)
+	c, err := s.opts.Source.Chat(r.PathValue("id"))
+	if err != nil {
+		return fail(err)
+	}
+	ok, err := s.fileOf(c, p)
+	if err != nil {
+		return fail(err)
+	}
+	if !ok {
+		return fail(&Error{http.StatusNotFound, "not a file of this session"})
+	}
+	// Looked at before it is opened: opening a named pipe would wait for
+	// a writer.
+	fi, err := os.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fail(&Error{http.StatusNotFound, "the file is gone"})
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fail(&Error{http.StatusBadRequest, "not a regular file"})
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return fail(err)
+	}
+	return f, fi, c, nil
+}
+
+// typeOf is the media type of the file at p, by its name or else by how
+// its content starts.
+func typeOf(p string, head []byte) string {
+	if t := mime.TypeByExtension(filepath.Ext(p)); t != "" {
+		return t
+	}
+	return http.DetectContentType(head)
 }
 
 // fileOf reports whether the file at p (absolute, clean) is one the
