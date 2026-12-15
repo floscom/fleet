@@ -861,6 +861,17 @@ Once a session is open:
   rebase or merge) and *Push* (force-with-lease if it diverged). Runs on
   the daemon host with that user's git credentials. CLI: `fleet git
   <agent> [fetch|pull|push]`.
+- **Worktree** — a session that works in a git worktree, and not in the
+  repository's main checkout, says so: *worktree* beside the folder in
+  the header and a fork sign before the branch on its row in the list.
+  That covers the worktree fleet made for it and a session started
+  inside a worktree of your own; hover (or the git popover) for where the
+  worktree is and which checkout it belongs to.
+- **Plan usage** — beside the model in the message box: how much of the
+  account's plan is used for the model the session runs on, as a small
+  bar with the fullest window (*5h*, *week*, or the model's own weekly
+  limit). Click it for every window with its reset time; limits that
+  count other models are listed apart. Amber from 70 %, red from 90 %.
 - **Secrets** — the key button beside the paperclip shares a secret (an
   API key, a password, a credentials file via *From a file*) with the
   next message or the start, as a chip like an attachment. See

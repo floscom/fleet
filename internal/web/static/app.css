@@ -681,6 +681,8 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .host-pill .i { flex: none; width: 11px; height: 11px; stroke-width: 2; color: var(--fg-3); }
 .host-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row.done .host-pill { opacity: 0.7; }
+.row-sub .wt-mark { flex: none; overflow: visible; display: inline-flex; align-items: center; vertical-align: -1.5px; color: var(--fg-3); }
+.wt-mark .i { width: 12px; height: 12px; stroke-width: 2; }
 .row-sub .t-needs_input, .row-sub .t-starting, .row-sub .t-limit, .row-sub .t-failed { flex: none; }
 .row-sub .t-needs_input { color: var(--amber); font-weight: 500; }
 .row-sub .t-working, .row-sub .t-starting { color: var(--blue); }
@@ -885,6 +887,10 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .meta-btn .up { color: var(--diff-add-fg); }
 .meta-btn .down { color: var(--warn); }
 .meta-btn .dirty { color: var(--warn); }
+/* A session that works in a git worktree: named in the chat's header, a
+   small mark on its row. */
+.wt-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-2); }
+.wt-chip .i { width: 13px; height: 13px; stroke-width: 2; color: var(--fg-3); }
 .chead-acts { display: flex; align-items: center; gap: 2px; flex: none; }
 
 .banner {
@@ -1634,8 +1640,24 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .effort-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
 .effort-bars span { width: 3px; border-radius: 1px; background: var(--line-ctl); }
 .effort-bars span.on { background: var(--fg-2); }
-.usage-mini { display: inline-flex; align-items: center; gap: 6px; }
-.usage-mini .meter-bar { width: 36px; height: 5px; }
+.usage-mini { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.usage-mini .meter-bar { width: 36px; height: 5px; flex: none; }
+.usage-mini .usage-l { color: var(--fg-3); font-weight: 500; }
+.usage-mini.warn .usage-v { color: var(--warn); }
+.usage-mini.full .usage-v { color: var(--red); }
+/* The plan usage beside a chat's model. A narrow row (fitBar) drops the
+   window's name first, then the percentage: the bar stays. */
+.cpick.usage { flex: none; font-weight: 500; }
+.cpick.usage .meter-bar { width: 28px; background: var(--bg-active); }
+.ctoolbar.tight .cpick.usage .usage-l { display: none; }
+.ctoolbar.tighter .cpick.usage .usage-v { display: none; }
+.use-pop { width: 344px; max-width: 100%; gap: 8px; }
+.use-pop .ag-h, .use-pop .ag-acct { margin: 0; }
+.use-pop .meter { grid-template-columns: 80px minmax(0, 1fr) 138px; }
+.use-pop .meter-bar { background: var(--bg-active); }
+.use-sec + .use-sec { padding-top: 8px; border-top: 1px dashed var(--line); }
+.use-l { margin-bottom: 2px; font-size: 11.5px; font-weight: 650; color: var(--fg-3); }
+.use-l strong { color: var(--fg-2); font-weight: 650; }
 
 .pop-pad { padding: 8px; display: flex; flex-direction: column; gap: 10px; }
 .pop-title { font-size: 13px; font-weight: 650; }
@@ -1645,6 +1667,11 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .pop-sep { height: 1px; background: var(--line); margin: 2px -8px; }
 .git-line { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .git-line .mono { font-size: 12.5px; }
+/* A worktree: the checkout it belongs to, then where it is (cut from the
+   left, so its own folder shows). */
+.git-wt-l { flex: none; }
+.git-wt > .mono { flex: 0 1 auto; min-width: 48px; }
+.git-wt > .git-wt-dir { flex: 1 1 0; direction: rtl; text-align: right; }
 .git-commit { font-size: 12.5px; color: var(--fg-3); }
 .git-commit .mono { color: var(--fg-2); }
 .git-note { font-size: 12.5px; color: var(--green); }

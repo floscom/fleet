@@ -617,6 +617,9 @@ type GitStatus struct {
 	Detail      string `json:"detail"`
 	// DefaultBranch: the upstream is the remote's default branch.
 	DefaultBranch bool `json:"defaultBranch,omitempty"`
+	// MainDir is set in a linked git worktree: the repository's main
+	// checkout.
+	MainDir string `json:"mainDir,omitempty"`
 }
 
 func gitOf(g *fleetv1.GitStatus) *GitStatus {
@@ -629,6 +632,7 @@ func gitOf(g *fleetv1.GitStatus) *GitStatus {
 		Base: g.Base, BaseAhead: g.BaseAhead, BaseBehind: g.BaseBehind,
 		Changed: g.Changed, Conflicts: g.Conflicts, Operation: g.Operation, Remote: g.Remote,
 		FetchedAtMs: g.FetchedAtMs, CheckedAtMs: g.CheckedAtMs, Detail: g.Detail, DefaultBranch: g.DefaultBranch,
+		MainDir: g.MainDir,
 	}
 }
 

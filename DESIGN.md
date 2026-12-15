@@ -84,6 +84,14 @@ component), `theme.js` (applies the theme before the first paint) and
   shows only once there is something to queue. A toolbar too narrow for
   the pickers' names (any width) shows the effort as bars only; the
   model's name is cut last.
+- Plan usage in the chat's message box, after model and effort: a small
+  bar, the name of the fullest window that counts the model in use, and
+  its percentage (green, amber from 70 %, red from 90 %, as on Devices).
+  A narrow toolbar drops the window's name first, then the percentage;
+  the bar stays. The popover lists every window, other models' apart.
+- A session in a git worktree: "worktree" with a fork icon beside the
+  folder in the chat header; on its row the fork icon takes the place of
+  the branch sign (or follows the machine when the row names no branch).
 - Agent activity: tool calls between two replies fold into one line
   ("Read 4 files, searched twice, ran 2 commands · 38s"), open while the
   agent works.

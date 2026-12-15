@@ -1041,10 +1041,39 @@
     return h('span', { class: 'host-pill', title: `On ${name}` }, icon('server'), h('span', null, name.replace(/\.local\.?$/i, '')));
   }
 
+  // worktreeOf tells whether session a works in a git worktree and not in
+  // the repository's main checkout: one fleet made for it (own), or one it
+  // was started in. dir is the worktree ('' once it is removed), main the
+  // checkout it belongs to ('' if unknown: an ended session, or a daemon
+  // that does not tell). null in a main checkout, a clone or no repository.
+  function worktreeOf(a) {
+    const own = a.isolation === 'worktree';
+    const main = (a.git && a.git.mainDir) || '';
+    if (own) return { own, dir: a.worktree || '', main };
+    return main ? { own, dir: a.git.dir, main } : null;
+  }
+
+  // worktreeTitle says it in a sentence.
+  function worktreeTitle(a, wt) {
+    const of = wt.main ? ` of ${shortPath(wt.main)}` : '';
+    if (!wt.dir) return `Worked in its own git worktree${of}, removed since`;
+    return `Works in ${wt.own ? 'its own' : 'a'} git worktree${of}: ` + shortPath(wt.dir);
+  }
+
+  // wtMark marks the row of a session that works in a worktree: before its
+  // branch where the row names it, else after the machine.
+  function wtMark(a) {
+    const wt = worktreeOf(a);
+    if (!wt) return null;
+    const title = worktreeTitle(a, wt);
+    return h('span', { class: 'wt-mark', title, role: 'img', 'aria-label': wt.dir ? 'In a git worktree' : 'Worked in a git worktree' }, icon('worktree'));
+  }
+
   // subLine says in a few words what is going on in session a of host.
   function subLine(a, host) {
     const k = stateKey(a);
-    const out = [hostPill(host)];
+    const mark = wtMark(a);
+    const out = [hostPill(host), mark];
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
     if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
@@ -1057,9 +1086,11 @@
       const fin = run.counts.done + run.counts.failed + run.counts.stopped;
       out.push(h('span', 't-wf', run.name), h('span', null, `· ${run.phase ? run.phase + ' ' : ''}${fin}/${n}`), miniBar(run.bars));
     } else {
-      const bits = [a.title ? a.name : '', a.branch ? '⎇ ' + a.branch : '', U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
+      const branch = !a.branch ? '' : mark ? [mark, ' ' + a.branch] : '⎇ ' + a.branch;
+      if (branch) out.pop(); // the mark stands for the branch sign
+      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
       if (k === 'exited') bits.unshift(a.exitCode ? `Ended · exit ${a.exitCode}` : 'Ended');
-      out.push(h('span', null, bits.join(' · ') || shortPath(folderOf(a))));
+      out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : shortPath(folderOf(a))));
     }
     if (!isFinished(a) && a.queue && a.queue.length) out.push(h('span', 't-queue', `· ${a.queue.length} queued${a.queuePaused ? ', paused' : ''}`));
     return out;
@@ -1882,6 +1913,9 @@
           g.upstream ? h('span', 'muted mono trunc', '→ ' + g.upstream) : g.branch ? h('span', 'chip', 'not pushed') : null,
           g.upstream && g.ahead ? h('span', 'add mono', '↑' + g.ahead) : null, g.upstream && g.behind ? h('span', 'del mono', '↓' + g.behind) : null),
         facts.length ? h('div', 'git-facts', facts) : null,
+        g.mainDir ? h('div', { class: 'git-line git-wt', title: `${g.dir}\na git worktree of ${g.mainDir}` }, icon('worktree'),
+          h('span', 'git-wt-l', a.isolation === 'worktree' ? 'Own worktree of' : 'Worktree of'), h('span', 'mono trunc', shortPath(g.mainDir)),
+          h('span', 'muted mono trunc git-wt-dir', '\u200e' + shortPath(g.dir))) : null,
         g.head ? h('div', 'git-commit', h('span', 'mono', g.head), ' ', g.headSubject || '', g.headTimeMs ? [' · ', relTime(g.headTimeMs, '', true)] : null,
           g.fetchedAtMs ? [' · fetched ', relTime(g.fetchedAtMs, '', true)] : null) : null,
         g.detail ? h('div', 'git-note err', g.detail) : null,
@@ -3167,6 +3201,8 @@
       meta.push(h('span', { class: 'dev', title: `${hostName(chat.host)}: ${MACHINE_STATE[st][1]}` }, h('span', MACHINE_STATE[st][0]), hostName(chat.host)));
     }
     meta.push(h('span', { class: 'path hide-phone', title: a.cwd || a.path || '' }, shortPath(a.path || a.cwd || '')));
+    const wt = worktreeOf(a);
+    if (wt) meta.push(h('span', { class: 'wt-chip', title: worktreeTitle(a, wt) }, icon('worktree'), wt.dir ? 'worktree' : 'worktree removed'));
     if (g || (a.pullRequests || []).length) {
       const up = g ? gitUnpushed(g) : 0;
       meta.push(h('button', {
@@ -3463,19 +3499,23 @@
   }
 
   // fitBar: a toolbar too narrow for the pickers' names (one is cut short)
-  // is .tight, where the effort picker shows its bars and not its name, so
-  // the model's name gets the room. The effort's name stays in the
-  // picker's label, title and menu. Widths to the fraction of a pixel: the
-  // ellipsis shows for a cut that scrollWidth and clientWidth round away.
+  // is .tight, where the effort picker shows its bars and not its name and
+  // the plan usage no window name, so the model's name gets the room. If
+  // it is cut even so, the bar is .tighter too: the usage is its bar
+  // alone. What goes stays in the buttons' labels, titles and menus.
+  // Widths to the fraction of a pixel: the ellipsis shows for a cut that
+  // scrollWidth and clientWidth round away.
   function fitBar(bar) {
-    bar.classList.remove('tight');
+    bar.classList.remove('tight', 'tighter');
     const text = document.createRange();
-    const cut = [...bar.querySelectorAll('.cpick .lbl')].some((l) => {
+    const cut = () => [...bar.querySelectorAll('.cpick .lbl')].some((l) => {
       if (!l.clientWidth) return false;
       text.selectNodeContents(l);
       return text.getBoundingClientRect().width > l.getBoundingClientRect().width + 0.01;
     });
-    bar.classList.toggle('tight', cut);
+    if (!cut()) return;
+    bar.classList.add('tight');
+    if (cut()) bar.classList.add('tighter');
   }
 
   // watchBar fits bar again, in the next frame, whenever it or one of its
@@ -3505,6 +3545,7 @@
     const secretBtn = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Share a secret', onclick: openChatSecret }, icon('key'));
     const modelBtn = h('button', { type: 'button', class: 'cpick model', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatModelMenu(ev.currentTarget) });
     const effortBtn = h('button', { type: 'button', class: 'cpick effort', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => chatEffortMenu(ev.currentTarget) });
+    const usageBtn = h('button', { type: 'button', class: 'cpick usage', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: (ev) => usagePop(ev.currentTarget) });
     const keysBtn = h('button', { type: 'button', class: 'cpick icon-only not-phone', 'aria-label': 'Terminal keys', title: 'Keys for the agent’s own dialogs', 'aria-pressed': 'false', onclick: () => { chat.keys = !chat.keys; renderKeys(); api_.update(); } }, icon('keyboard'));
     // Phones: attaching, a secret and the terminal keys under one "+".
     const more = moreBtn((close) => {
@@ -3526,7 +3567,7 @@
     }, () => chatLive() && (chat.agent || {}).adapter !== 'shell');
     const prog = sendBar();
     const form = h('form', { class: 'composer', novalidate: true },
-      prog.el, thumbs, ta, watchBar(h('div', 'ctoolbar', more, attach, secretBtn, modelBtn, effortBtn, h('span', 'grow'), keysBtn, stop, queueBtn, mic.el, send)), file);
+      prog.el, thumbs, ta, watchBar(h('div', 'ctoolbar', more, attach, secretBtn, modelBtn, effortBtn, usageBtn, h('span', 'grow'), keysBtn, stop, queueBtn, mic.el, send)), file);
 
     const fit = () => {
       ta.style.height = 'auto';
@@ -3615,6 +3656,17 @@
         more.disabled = attach.disabled && secretBtn.disabled && keysBtn.hidden;
         syncMic(mic);
         send.disabled = !live || shell || chat.sending || (!ta.value.trim() && !chat.images.length && !chat.videos.length && !chat.secrets.length);
+        // plan usage: the fullest window that counts the model in use
+        const use = chatUsage();
+        const top = use && use.top;
+        usageBtn.hidden = !top || !live;
+        const useKey = top ? JSON.stringify([use.model, use.mine]) : '';
+        if (top && usageBtn._key !== useKey) {
+          usageBtn._key = useKey;
+          fill(usageBtn, usageMini(top, true));
+          usageBtn.title = `${use.u.name || a.adapter} plan usage${use.model ? ' for ' + use.model : ''}: ` + use.mine.map(limitSays).join(' · ');
+          usageBtn.setAttribute('aria-label', `Plan usage: ${top.label} ${Math.round(top.percent)}% used`);
+        }
         // model and effort
         const m = chat.model;
         modelBtn.hidden = !m;
@@ -3675,6 +3727,71 @@
       }
       el.append(h('div', 'menu-sep'), h('p', 'menu-note', can ? 'For this session only.' : 'This agent cannot change it mid-session.'));
     }, { label: 'Effort' });
+  }
+
+  // limitModel names the model a plan limit counts, '' if it counts every
+  // model. Daemons that do not tell have it in the label only ("week
+  // Fable"): there it is the model of the session's agent the label names.
+  function limitModel(l, models) {
+    if (l.model) return l.model;
+    const words = (l.label || '').toLowerCase().split(/\s+/).slice(1);
+    const m = (models || []).find((x) => words.includes(x.id.toLowerCase()) || words.includes((x.label || '').toLowerCase()));
+    return m ? m.label || m.id : '';
+  }
+
+  // chatUsage is the plan usage of the account the session's agent CLI is
+  // signed in with on its machine: mine are the limits that count the model
+  // the session runs on (top the fullest of them), others those of other
+  // models. null if it is unknown or the agent has no plan limits.
+  function chatUsage() {
+    const a = chat.agent;
+    if (!admin || !a) return null;
+    const list = S.usage.get(chat.host || (S.server && S.server.id));
+    const u = list && list.find((x) => x.id === a.adapter);
+    if (!u || !u.available || u.noUsage) return null;
+    const m = chat.model;
+    const cur = m && m.models.find((x) => x.id === m.model);
+    const names = m ? [m.model, cur && cur.label, m.name].filter(Boolean).map((s) => s.toLowerCase()) : [];
+    const mine = [];
+    const others = [];
+    for (const l of u.limits || []) {
+      const scope = limitModel(l, m && m.models).toLowerCase();
+      (!scope || names.some((n) => n.includes(scope) || scope.includes(n)) ? mine : others).push(l);
+    }
+    const top = mine.reduce((t, l) => (!t || l.percent > t.percent ? l : t), null);
+    return { u, mine, others, top, model: cur ? cur.label : (m && m.name) || '' };
+  }
+
+  const limitSays = (l) => `${l.label} ${Math.round(l.percent)}%` + (l.resetsAtMs ? ` (resets ${clock(l.resetsAtMs)})` : '');
+
+  function usagePop(anchor) {
+    openMenu(anchor, (el, close, menu) => {
+      menu.repaint = () => fill(el, usageBody());
+      menu.repaint();
+    }, { label: 'Plan usage', role: 'dialog' });
+  }
+
+  function repaintUsage() {
+    if (MENU && MENU.repaint && MENU.o.label === 'Plan usage') MENU.repaint();
+  }
+
+  function usageBody() {
+    const use = chatUsage();
+    const a = chat.agent || {};
+    if (!use) return h('div', 'pop-pad use-pop', h('p', 'ag-none', 'The plan usage is unknown.'));
+    const { u } = use;
+    const row = (l) => meter(l.label, l.percent, `${Math.round(l.percent)}%`, 70, 90,
+      `${l.label}: ${Math.round(l.percent)}% used` + (l.resetsAtMs ? `, resets ${new Date(l.resetsAtMs).toLocaleString()}` : ''), l.resetsAtMs ? clock(l.resetsAtMs) : '');
+    const where = chat.host || S.remote.size ? ' on ' + hostName(chat.host) : '';
+    return h('div', 'pop-pad use-pop',
+      h('div', 'ag-h', logo(a.adapter), h('span', 'trunc', (u.name || a.adapter) + ' plan usage'), u.plan ? h('span', 'chip', u.plan) : null),
+      u.account ? h('div', { class: 'ag-acct', title: 'Signed in as ' + u.account.email + (u.account.org ? ' (' + u.account.org + ')' : '') + where },
+        h('span', 'trunc', u.account.email), u.account.org ? h('span', 'muted', u.account.org) : null) : null,
+      use.mine.length ? h('div', 'use-sec',
+        h('div', 'use-l', use.model ? [`Counts for this session · `, h('strong', null, use.model)] : 'Counts for this session'),
+        use.mine.map(row)) : h('p', 'ag-none', u.error ? 'Usage unknown: ' + u.error : 'No plan limits'),
+      use.others.length ? h('div', 'use-sec', h('div', 'use-l', 'Other models'), use.others.map(row)) : null,
+      u.asOfMs && Date.now() - u.asOfMs >= USAGE_STALE_MS ? h('p', 'ag-none', 'as of ' + clock(u.asOfMs) + (u.error ? ' · ' + u.error : '')) : null);
   }
 
   // chatModel takes the model of a chat reply. Replies read while a switch
@@ -8319,11 +8436,15 @@
     }, { label: 'Agent' });
   }
 
-  function usageMini(l) {
+  // usageMini is plan limit l as a small bar and its percentage; named
+  // puts the limit's name before it.
+  function usageMini(l, named) {
     const pct = Math.max(0, Math.min(100, l.percent));
-    const fillEl = h('span', 'meter-fill' + (pct >= 90 ? ' full' : pct >= 70 ? ' warn' : ''));
-    fillEl.style.width = pct + '%';
-    return h('span', { class: 'usage-mini', title: `${l.label}: ${Math.round(pct)}% used` }, h('span', 'meter-bar', fillEl), `${Math.round(pct)}%`);
+    const level = pct >= 90 ? ' full' : pct >= 70 ? ' warn' : '';
+    const fillEl = h('span', 'meter-fill' + level);
+    fillEl.style.width = Math.max(pct, 4) + '%';
+    return h('span', { class: 'usage-mini' + level, title: named ? null : `${l.label}: ${Math.round(pct)}% used` },
+      h('span', 'meter-bar', fillEl), named ? h('span', 'usage-l', l.label) : null, h('span', 'usage-v', `${Math.round(pct)}%`));
   }
 
   function launchModelMenu(anchor) {
@@ -10377,6 +10498,8 @@
     usageBusy = false;
     renderSideFoot();
     if (U.view === 'devices') renderDevices();
+    if (chat.open && C.comp) C.comp.update();
+    repaintUsage();
     scheduleUsage(USAGE_POLL_MS);
   }
 

@@ -72,11 +72,19 @@ func TestUsage(t *testing.T) {
 	if u.Limits[0].ResetsAt.IsZero() || !u.Limits[2].ResetsAt.IsZero() {
 		t.Fatalf("resets: %+v", u.Limits)
 	}
+	// Only the scoped window names a model.
+	if u.Limits[0].Model != "" || u.Limits[1].Model != "" || u.Limits[2].Model != "Fable" {
+		t.Fatalf("models: %+v", u.Limits)
+	}
 
 	// Older replies without "limits".
 	u, err = parseUsage([]byte(`{"five_hour":{"utilization":7,"resets_at":"2026-10-03T14:00:00Z"},"seven_day":{"utilization":40},"seven_day_opus":null}`))
 	if err != nil || len(u.Limits) != 2 || u.Limits[0].Label != "5h" || u.Limits[1].Percent != 40 {
 		t.Fatalf("fallback %+v %v", u, err)
+	}
+	u, err = parseUsage([]byte(`{"seven_day":{"utilization":40},"seven_day_opus":{"utilization":9}}`))
+	if err != nil || len(u.Limits) != 2 || u.Limits[0].Model != "" || u.Limits[1].Label != "week Opus" || u.Limits[1].Model != "Opus" {
+		t.Fatalf("fallback models %+v %v", u, err)
 	}
 
 	// On macOS, a login only in the Keychain.

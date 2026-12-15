@@ -350,6 +350,21 @@ func gitPush(ctx context.Context, st *fleetv1.GitStatus, force bool) (string, er
 // Reading a checkout
 
 // readGit reads the git state of the checkout dir is in.
+// mainDir is the main checkout a linked worktree belongs to, given its git
+// dir and the one it shares with it (a bare repository is its own main
+// checkout); "" if the two are the same: the checkout is the main one, or
+// a submodule.
+func mainDir(gitDir, common string) string {
+	gitDir, common = filepath.Clean(gitDir), filepath.Clean(common)
+	if gitDir == common {
+		return ""
+	}
+	if filepath.Base(common) == ".git" {
+		return filepath.Dir(common)
+	}
+	return common
+}
+
 func readGit(ctx context.Context, dir string) (*fleetv1.GitStatus, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, errf(codeInvalid, "%s is gone", dir)
@@ -365,7 +380,7 @@ func readGit(ctx context.Context, dir string) (*fleetv1.GitStatus, error) {
 	if len(p) != 3 {
 		return nil, errNotRepo // e.g. inside .git, or a bare repository
 	}
-	st := &fleetv1.GitStatus{Dir: p[0], Operation: gitOperation(p[1])}
+	st := &fleetv1.GitStatus{Dir: p[0], Operation: gitOperation(p[1]), MainDir: mainDir(p[1], p[2])}
 	// A worktree's fetch writes FETCH_HEAD into its own git dir; the
 	// shared one has those of the main checkout.
 	for _, dir := range []string{p[1], p[2]} {

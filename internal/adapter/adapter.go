@@ -290,6 +290,9 @@ type Usage struct {
 type UsageLimit struct {
 	// Label names the window, e.g. "5h", "week" or "week Fable".
 	Label string
+	// Model names the model the window counts, as the provider does
+	// ("Fable"); empty if it counts every model.
+	Model string
 	// Percent is how much of it is used, 0-100.
 	Percent float64
 	// ResetsAt is when the window starts over; zero if unknown.

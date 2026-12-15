@@ -988,7 +988,10 @@ effort the adapter does not offer);
   `base_ahead` / `base_behind` (empty when it is the upstream: then
   `default_branch` is set), uncommitted (`changed`) and conflicted
   files, an operation in progress, and when it was last fetched (a
-  worktree's own fetches included). The daemon reads it every 20 s while
+  worktree's own fetches included). In a linked git worktree `main_dir`
+  names the repository's main checkout (the repository itself if it is
+  bare), whether the daemon made the worktree or the agent was started in
+  one; it is empty in a main checkout. The daemon reads it every 20 s while
   the agent runs (no network: the counts are as of the last fetch) and on
   this request; each change comes as an `agent_upserted` event, which
   leaves `updated_at_ms` alone (agents in the same folder see each other's

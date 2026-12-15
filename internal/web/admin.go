@@ -134,7 +134,10 @@ type AgentAccount struct {
 
 // UsageLimit is one usage window of a plan, e.g. the 5-hour session.
 type UsageLimit struct {
-	Label   string  `json:"label"`
+	Label string `json:"label"`
+	// Model names the model the window counts ("Fable"); empty if it
+	// counts every model.
+	Model   string  `json:"model,omitempty"`
 	Percent float64 `json:"percent"`
 	// ResetsAtMs is when it starts over (Unix ms); 0 if unknown.
 	ResetsAtMs int64 `json:"resetsAtMs,omitempty"`

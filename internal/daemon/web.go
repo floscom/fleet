@@ -133,7 +133,7 @@ func (s *webSource) Usage(ctx context.Context) []web.AgentUsage {
 		if u.usage != nil {
 			wu.Plan = u.usage.Plan
 			for _, l := range u.usage.Limits {
-				wl := web.UsageLimit{Label: l.Label, Percent: l.Percent}
+				wl := web.UsageLimit{Label: l.Label, Model: l.Model, Percent: l.Percent}
 				if !l.ResetsAt.IsZero() {
 					wl.ResetsAtMs = l.ResetsAt.UnixMilli()
 				}

@@ -132,20 +132,22 @@ func parseUsage(body []byte) (*adapter.Usage, error) {
 		if label == "" {
 			label = strings.ReplaceAll(l.Kind, "_", " ")
 		}
+		model := ""
 		if l.Scope != nil && l.Scope.Model != nil && l.Scope.Model.DisplayName != "" {
-			label += " " + l.Scope.Model.DisplayName
+			model = l.Scope.Model.DisplayName
+			label += " " + model
 		}
-		u.Limits = append(u.Limits, adapter.UsageLimit{Label: label, Percent: l.Percent, ResetsAt: parseTime(l.ResetsAt)})
+		u.Limits = append(u.Limits, adapter.UsageLimit{Label: label, Model: model, Percent: l.Percent, ResetsAt: parseTime(l.ResetsAt)})
 	}
 	if len(u.Limits) > 0 {
 		return u, nil
 	}
 	for _, w := range []struct {
-		label string
-		w     *usageWindow
-	}{{"5h", r.FiveHour}, {"week", r.SevenDay}, {"week Opus", r.SevenDayOpus}, {"week Sonnet", r.SevenDaySonnet}} {
+		label, model string
+		w            *usageWindow
+	}{{"5h", "", r.FiveHour}, {"week", "", r.SevenDay}, {"week Opus", "Opus", r.SevenDayOpus}, {"week Sonnet", "Sonnet", r.SevenDaySonnet}} {
 		if w.w != nil && w.w.Utilization != nil {
-			u.Limits = append(u.Limits, adapter.UsageLimit{Label: w.label, Percent: *w.w.Utilization, ResetsAt: parseTime(w.w.ResetsAt)})
+			u.Limits = append(u.Limits, adapter.UsageLimit{Label: w.label, Model: w.model, Percent: *w.w.Utilization, ResetsAt: parseTime(w.w.ResetsAt)})
 		}
 	}
 	return u, nil

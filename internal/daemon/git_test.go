@@ -279,7 +279,46 @@ func TestGitSafety(t *testing.T) {
 	gitT(t, work, "worktree", "add", "-q", "-b", "fleet/wt", wt)
 	m.agents["a3"] = &agentRec{ID: "a3", Name: "three", Adapter: "test", State: stateIdle, Cwd: wt}
 	os.Remove(filepath.Join(work, ".git", "FETCH_HEAD"))
-	if st, err := run("a3", fetch); err != nil || st.FetchedAtMs == 0 {
+	st, err := run("a3", fetch)
+	if err != nil || st.FetchedAtMs == 0 {
 		t.Fatalf("worktree fetch: %v, %v", st, err)
+	}
+	// It names the main checkout it belongs to, also from a folder inside
+	// it; the main checkout names none.
+	if !samePathT(t, st.MainDir, work) {
+		t.Fatalf("worktree main dir %q, want %q", st.MainDir, work)
+	}
+	sub := filepath.Join(wt, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := readGit(context.Background(), sub); err != nil || !samePathT(t, st.MainDir, work) || !samePathT(t, st.Dir, wt) {
+		t.Fatalf("worktree subfolder: %v, %v", st, err)
+	}
+	if st, err := readGit(context.Background(), work); err != nil || st.MainDir != "" {
+		t.Fatalf("main checkout: %v, %v", st, err)
+	}
+}
+
+// samePathT reports whether a and b name the same directory (the temp dir
+// may be behind a symlink, as on macOS).
+func samePathT(t *testing.T, a, b string) bool {
+	t.Helper()
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+func TestMainDir(t *testing.T) {
+	for _, c := range []struct{ gitDir, common, want string }{
+		{"/r/.git", "/r/.git", ""},                              // the main checkout
+		{"/r/.git/worktrees/wt", "/r/.git", "/r"},               // a linked worktree
+		{"/r/.git/modules/sub", "/r/.git/modules/sub", ""},      // a submodule
+		{"/srv/r.git/worktrees/wt", "/srv/r.git", "/srv/r.git"}, // of a bare repository
+		{"/r/.git/", "/r/.git", ""},
+	} {
+		if got := mainDir(c.gitDir, c.common); got != c.want {
+			t.Errorf("mainDir(%q, %q) = %q, want %q", c.gitDir, c.common, got, c.want)
+		}
 	}
 }

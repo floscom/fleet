@@ -979,6 +979,11 @@ message GitStatus {
   // The upstream is the remote's default branch (base is then empty): the
   // daemon never force pushes it.
   bool default_branch = 19;
+  // Set when the checkout is a linked git worktree (one the daemon made
+  // for the agent, or one the agent was started in): the top-level
+  // directory of the repository's main checkout, or the repository itself
+  // if it is bare. Empty in a main checkout.
+  string main_dir = 20;
 }
 
 // PullRequest is a GitHub pull request an agent created. The daemon finds
