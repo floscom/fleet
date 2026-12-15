@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -744,7 +745,8 @@ func TestTasksEdit(t *testing.T) {
 
 // TestTasksClose: an agent whose tickets are all done is archived once it
 // idled for close_after; one with a ticket not done, or at work, stays, and
-// with close_after off every one stays.
+// with close_after off every one stays. The agents it started for messages
+// are closed after it.
 func TestTasksClose(t *testing.T) {
 	old := []time.Duration{taskTick, taskPollMin, taskWait, taskCloseCheck}
 	taskTick, taskPollMin, taskWait, taskCloseCheck = 50*time.Millisecond, 50*time.Millisecond, 0, 100*time.Millisecond
@@ -909,6 +911,132 @@ path = %q
 	}
 	c.ok(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_KillAgent{KillAgent: &fleetv1.KillAgentRequest{Agent: k.GetId()}}})
 	waitFor(t, "the killed agent's session ended", func() bool { return ended(k.GetId()) == 1 })
+
+	// Agents started for messages. send has agent from message folder dir,
+	// where none works: one is started there.
+	send := func(from *fleetv1.Agent, dir string) *fleetv1.Agent {
+		t.Helper()
+		e.mkdir(dir)
+		return c.ok(sendReq(&fleetv1.SendMessageRequest{
+			From: from.GetId(), Start: &fleetv1.RunAgentRequest{Root: "code", Path: dir}, NewAgent: true, Text: "help", NoReply: true,
+		})).GetSendMessage().GetAgent()
+	}
+	owner := func(key string) (a *fleetv1.Agent) {
+		t.Helper()
+		f.send(f.assigned(key))
+		waitFor(t, "an agent for "+key, func() bool { a = taskAgent(key); return a != nil })
+		return a
+	}
+	kill := func(a *fleetv1.Agent) {
+		t.Helper()
+		c.ok(killReq(&fleetv1.KillAgentRequest{Agent: a.GetId()}))
+	}
+
+	// A person's agent has one started too: no ticket closes that.
+	person := c.run(&fleetv1.RunAgentRequest{Root: "code", Adapter: "tasktest", Name: "person"})
+	theirs := send(person, "theirs")
+	idle(theirs)
+	kill(person)
+
+	// They stay while the agent that led to them runs, and are closed
+	// after it; the tracker, which knows no session of them, is not told.
+	o := owner("ROME-6")
+	h1 := send(o, "h1")
+	h2 := send(h1, "h2")
+	idle(h1)
+	idle(h2)
+	f.get(func() { f.done["ROME-6"] = true })
+	time.Sleep(3 * closeAfter)
+	if !live(h1.GetId()) || !live(h2.GetId()) {
+		t.Fatal("closed an agent started for a message while the ticket's agent works")
+	}
+	idle(o)
+	waitFor(t, "the ticket's agent archived", func() bool { return !live(o.GetId()) })
+	waitFor(t, "the agents started for messages archived", func() bool { return !live(h1.GetId()) && !live(h2.GetId()) })
+	if n := ended(h1.GetId()) + ended(h2.GetId()); n != 0 {
+		t.Errorf("ended %d tracker sessions of agents that had none: %v", n, f.ended)
+	}
+
+	// One at work outlives the ticket's agent until it is done.
+	o = owner("ROME-7")
+	h1 = send(o, "h3")
+	f.get(func() { f.done["ROME-7"] = true })
+	idle(o)
+	waitFor(t, "ROME-7's agent archived", func() bool { return !live(o.GetId()) })
+	time.Sleep(3 * closeAfter)
+	if !live(h1.GetId()) {
+		t.Fatal("closed an agent started for a message while it works")
+	}
+	idle(h1)
+	waitFor(t, "it archived once idle", func() bool { return !live(h1.GetId()) })
+
+	// The ticket's agent killed with the ticket open, they stay until the
+	// ticket is done, and one linked to a ticket itself until that is too.
+	o = owner("ROME-8")
+	h1, h2 = send(o, "h4"), send(o, "h5")
+	c.ok(&fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_LinkTask{LinkTask: &fleetv1.LinkTaskRequest{Agent: h2.GetId(), Key: "ROME-9"}}})
+	idle(h1)
+	idle(h2)
+	kill(o)
+	time.Sleep(3 * closeAfter)
+	if !live(h1.GetId()) || !live(h2.GetId()) {
+		t.Fatal("closed an agent started for a message with the ticket open")
+	}
+	f.get(func() { f.done["ROME-8"] = true })
+	waitFor(t, "h1 archived", func() bool { return !live(h1.GetId()) })
+	time.Sleep(3 * closeAfter)
+	if !live(h2.GetId()) {
+		t.Fatal("closed an agent whose own ticket is open")
+	}
+	f.get(func() { f.done["ROME-9"] = true })
+	waitFor(t, "h2 archived", func() bool { return !live(h2.GetId()) })
+
+	if !live(theirs.GetId()) {
+		t.Error("closed an agent a person's agent started")
+	}
+}
+
+// TestTaskOwner: an agent started for messages works for the tickets of the
+// agent that led to it, however deep, and the records that tell so outlive
+// the history's limit.
+func TestTaskOwner(t *testing.T) {
+	m := &manager{
+		d: &daemon{log: slog.New(slog.DiscardHandler)}, path: filepath.Join(t.TempDir(), "agents.json"),
+		agents: map[string]*agentRec{}, models: map[string]*modelCursor{},
+	}
+	t.Setenv("FLEET_HOME", t.TempDir())
+	add := func(id, by string, state fleetv1.AgentState, task *agentTask) *agentRec {
+		a := &agentRec{ID: id, Name: id, StartedBy: by, State: state, Task: task, UpdatedAtMs: int64(len(m.agents))}
+		m.agents[id] = a
+		return a
+	}
+	const exited = fleetv1.AgentState_AGENT_STATE_EXITED
+	ticket := add("ticket", "", exited, &agentTask{Source: "rome", Key: "ROME-1"})
+	mid := add("mid", "ticket", exited, nil)
+	deep := add("deep", "mid", stateIdle, nil)
+	add("linked", "", exited, &agentTask{Source: "rome", Key: "ROME-2", Linked: true})
+	byLinked := add("by-linked", "linked", stateIdle, nil)
+	add("old", "", exited, nil)
+	for i := range maxHistory {
+		add(fmt.Sprintf("done-%d", i), "", exited, nil)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.trimHistoryLocked()
+	if m.agents["old"] != nil || m.agents["ticket"] != ticket || m.agents["mid"] != mid {
+		t.Fatalf("trimmed: old %v, ticket %v, mid %v; want only old gone", m.agents["old"], m.agents["ticket"], m.agents["mid"])
+	}
+	if got, held := m.taskOwnerLocked(deep); got != ticket || held {
+		t.Errorf("owner of deep = %v, held %v; want ticket, not held", got, held)
+	}
+	mid.State = stateIdle
+	if got, held := m.taskOwnerLocked(deep); got != ticket || !held {
+		t.Errorf("owner of deep with mid live = %v, held %v; want ticket, held", got, held)
+	}
+	if got, _ := m.taskOwnerLocked(byLinked); got != nil {
+		t.Errorf("owner of an agent a linked session started = %v, want none", got)
+	}
 }
 
 // TestTasksSetup: fleet asks the tracker for each project's folder, works a

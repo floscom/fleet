@@ -31,7 +31,8 @@ their turn; until then it is leased, and handed out again if fleet goes
 away. Once all of an agent's tickets are done (or cancelled) and its turn
 ended, fleet ends its session on the tracker (Rome's agent session: its
 open ship asks are withdrawn); once it has also been idle for close_after
-(default 1h, "off" never), fleet archives its fleet session.
+(default 1h, "off" never), fleet archives its fleet session, and so those
+of the agents it started with fleet msg, once they idled as long.
 
   [[tasks]]
   kind = "rome"

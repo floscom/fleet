@@ -609,6 +609,10 @@ Here is what happens:
   its session, as the dashboard's Archive does: the agent ends, its chat
   and its worktree stay. An agent with a ticket that is not done stays
   however long it idles, and so does one at work or with messages queued.
+  The agents it started with `fleet msg` (and those they started) are
+  archived the same way: once it has ended, its tickets are done and they
+  have been idle for `close_after` too. One it only wrote to, because it
+  ran already, stays, and so does one started on another machine.
   `fleet tasks set close_after 30m` applies at once.
 - **Presence.** fleet sends Rome one heartbeat per linked session (see
   below), every 45 s and on each change, naming the session (`session` =

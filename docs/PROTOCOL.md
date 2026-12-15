@@ -1162,8 +1162,9 @@ effort the adapter does not offer);
   receives from (`webhook`: Rome's pull webhook), the last error (`error`,
   empty while receiving works), `last_poll_ms` (the last answer of the
   queue), `max_agents`, `close_after_ms` (how long an agent whose tickets
-  are all done stays idle before the daemon archives it; 0 when such
-  agents stay open), how many of its agents are busy (`working`), the
+  are all done stays idle before the daemon archives it, and after it the
+  agents it started for messages; 0 when such agents stay open), how many
+  of its agents are busy (`working`), the
   batches received whose work is not done (`in_flight`), the keys of the
   tickets waiting for an agent (`waiting`), and its projects (`key`, the
   resolved folder `path`, `adapter`, and `error` when its tickets cannot

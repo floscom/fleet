@@ -522,7 +522,7 @@ func (m *manager) sessionAgents(source string) []taskIdler {
 	var out []taskIdler
 	for _, a := range m.agents {
 		if a.Task != nil && a.Task.Source == source && a.live() {
-			out = append(out, taskIdler{ID: a.ID, Source: source, Keys: slices.Clone(a.Task.keys()), Idle: taskIdle(a)})
+			out = append(out, taskIdler{ID: a.ID, Source: source, Keys: slices.Clone(a.Task.keys()), Idle: taskIdle(a), Linked: true})
 		}
 	}
 	return out

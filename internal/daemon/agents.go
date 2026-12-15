@@ -351,11 +351,22 @@ func (m *manager) removeLocked(a *agentRec) {
 	}
 }
 
-// trimHistoryLocked forgets the oldest finished agents beyond maxHistory.
+// trimHistoryLocked forgets the oldest finished agents beyond maxHistory,
+// except those that led to a live agent's start: they tell what tickets it
+// works for (taskOwnerLocked).
 func (m *manager) trimHistoryLocked() {
+	starters := map[string]bool{}
+	for _, a := range m.agents {
+		if !a.live() {
+			continue
+		}
+		for s := m.agents[a.StartedBy]; s != nil && !starters[s.ID]; s = m.agents[s.StartedBy] {
+			starters[s.ID] = true
+		}
+	}
 	var done []*agentRec
 	for _, a := range m.agents {
-		if !a.live() && !a.busy {
+		if !a.live() && !a.busy && !starters[a.ID] {
 			done = append(done, a)
 		}
 	}

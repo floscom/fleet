@@ -132,7 +132,7 @@ func (t *agentTask) works(source, key string) bool {
 // taskState is tasks.json.
 type taskState struct {
 	Sources map[string]*sourceState `json:"sources"`
-	// Idle is since when each live agent started for tickets has been
+	// Idle is since when each live agent working for tickets has been
 	// idle (Unix ms), by agent ID (closeDone).
 	Idle map[string]int64 `json:"idle,omitempty"`
 }
@@ -990,6 +990,8 @@ func (t *taskManager) finish(ctx context.Context) {
 // dashboard does: the session ends, its chat and its worktree stay, and
 // its session on the tracker is ended (endOpen) unless it was already. An
 // agent with a ticket that is not done, or that cannot be looked up, stays.
+// The agents those started for messages (fleet msg) are closed the same
+// way, for the same tickets, once the agents that led to them have ended.
 func (t *taskManager) closeDone(ctx context.Context) {
 	now := time.Now()
 	live := t.d.agents.taskAgents()
@@ -1017,7 +1019,7 @@ func (t *taskManager) closeDone(ctx context.Context) {
 			delete(t.checked, a.ID)
 		case !ok:
 			t.state.Idle[a.ID], changed = now.UnixMilli(), true
-		case srcs[a.Source].after > 0 && now.Sub(time.UnixMilli(since)) >= srcs[a.Source].after &&
+		case !a.Held && srcs[a.Source].after > 0 && now.Sub(time.UnixMilli(since)) >= srcs[a.Source].after &&
 			now.Sub(t.checked[a.ID]) >= taskCloseCheck:
 			t.checked[a.ID] = now
 			due = append(due, a)
@@ -1040,7 +1042,9 @@ func (t *taskManager) closeDone(ctx context.Context) {
 			continue
 		}
 		log := t.d.log.With("source", a.Source, "agent", a.ID, "tickets", strings.Join(a.Keys, " "))
-		t.endOpen(ctx, a.Source, a.ID)
+		if a.Linked {
+			t.endOpen(ctx, a.Source, a.ID)
+		}
 		if _, err := t.d.agents.kill(ctx, &fleetv1.KillAgentRequest{Agent: a.ID}); err != nil {
 			log.Warn("could not close a task agent whose tickets are done", "err", err)
 			continue
@@ -1300,25 +1304,65 @@ func (m *manager) taskWorking(source string) int {
 	return n
 }
 
-// taskIdler is a live agent started for tickets, as closeDone sees it.
+// taskIdler is a live agent working for tickets, as closeDone and endDone
+// see it.
 type taskIdler struct {
 	ID, Source string
 	Keys       []string
 	// Idle: done with its turn, with nothing queued for it.
 	Idle bool
+	// Linked: linked to tickets itself, so it may have a session on the
+	// tracker; an agent started for a message often is not.
+	Linked bool
+	// Held: started for a message, and an agent that led to it still runs
+	// and may write to it again.
+	Held bool
 }
 
-// taskAgents lists the live agents started for tickets.
+// taskAgents lists the live agents started for tickets, and those started
+// for messages by them, directly or through others so started. The latter
+// work for the tickets of the former, and for those they were linked to.
 func (m *manager) taskAgents() []taskIdler {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []taskIdler
 	for _, a := range m.agents {
-		if a.Task != nil && !a.Task.Linked && a.live() {
-			out = append(out, taskIdler{ID: a.ID, Source: a.Task.Source, Keys: slices.Clone(a.Task.keys()), Idle: taskIdle(a)})
+		if !a.live() {
+			continue
 		}
+		owner, held := m.taskOwnerLocked(a)
+		if owner == nil {
+			continue
+		}
+		t := taskIdler{
+			ID: a.ID, Source: owner.Task.Source, Keys: slices.Clone(owner.Task.keys()),
+			Idle: taskIdle(a), Linked: a.Task != nil, Held: held,
+		}
+		if a != owner && a.Task != nil {
+			if a.Task.Source != t.Source {
+				continue // tickets of two trackers: left to people
+			}
+			t.Keys = append(t.Keys, a.Task.keys()...)
+		}
+		out = append(out, t)
 	}
 	return out
+}
+
+// taskOwnerLocked returns the agent started for tickets that a works for:
+// a itself, or the one whose messages led to a's start (agentRec.
+// StartedBy); nil if none. held: an agent on the way to it, or it, is live.
+func (m *manager) taskOwnerLocked(a *agentRec) (owner *agentRec, held bool) {
+	for range maxBusDepth + 1 {
+		if a.Task != nil && !a.Task.Linked {
+			return a, held
+		}
+		if a = m.agents[a.StartedBy]; a == nil {
+			return nil, false
+		}
+		held = held || a.live()
+	}
+	return nil, false
 }
 
 // taskAgentIdle reports whether agent id is live and idle (taskIdle).
