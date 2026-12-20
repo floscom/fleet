@@ -29,6 +29,7 @@
     peerRoots: new Map(), // server id of another fleet -> its roots, for Devices
     peerWork: new Map(), // server id of another fleet -> its work folder
     labels: {}, // server id -> {name, star}: what this dashboard calls a machine, and whether it is starred
+    groups: [], // the folder groups, in their order: [{id, name, color, folders: [{machine, path}]}] (see groupOf)
     snapshotDone: false,
     unseen: null, // ids of the agents shown that the coming snapshot has not named yet (see resetState)
     peersSeen: false, // first complete (post-browse) peers list of this connection received
@@ -803,7 +804,7 @@
   function groupMenu(anchor) {
     openMenu(anchor, (el, close) => {
       el.append(h('div', 'menu-l', 'Group sessions by'));
-      for (const [v, text, ic] of [['folder', 'Folder', 'folder'], ['status', 'Status', 'alert'], ['machine', 'Machine', 'server'], ['none', 'Nothing, newest first', 'clock']]) {
+      for (const [v, text, ic] of [['folder', 'Folder and folder group', 'folder'], ['status', 'Status', 'alert'], ['machine', 'Machine', 'server'], ['none', 'Nothing, newest first', 'clock']]) {
         el.append(mi({ icon: ic, label: text, checked: U.groupBy === v, onSelect: () => {
           U.groupBy = v;
           save('fleet.groupBy', v);
@@ -811,6 +812,18 @@
           renderSideList();
         } }));
       }
+      if (!admin) return;
+      el.append(h('div', 'menu-sep'), h('div', 'menu-l', 'Folder groups'));
+      for (const fg of S.groups) {
+        el.append(mi({ custom: groupSwatch(fg), label: fg.name, sub: groupWhat(fg), onSelect: () => {
+          close();
+          groupDialog(fg);
+        } }));
+      }
+      el.append(mi({ icon: 'plus', label: 'New folder group…', sub: S.groups.length ? '' : 'Folders of any machine together, in a color', onSelect: () => {
+        close();
+        groupDialog(null);
+      } }));
     }, { label: 'Group sessions' });
   }
 
@@ -823,16 +836,18 @@
 
   function matches({ a, host }, words) {
     if (!words.length) return true;
-    const hay = [a.title, a.name, a.id, folderOf(a), a.root, a.note, a.branch, a.adapter, host ? hostName(host) : ''].join(' ').toLowerCase();
+    const hay = [a.title, a.name, a.id, folderOf(a), a.root, a.note, a.branch, a.adapter, host ? hostName(host) : '', (groupOf(host, a) || {}).name].join(' ').toLowerCase();
     return words.every((w) => hay.includes(w));
   }
 
-  // groupsOf puts the sessions into the sidebar's groups, the groups and
-  // their sessions the newest first (by status: in the order below). It
-  // goes by when a session was created, not by its last change: busy
-  // sessions would otherwise keep swapping places.
+  // groupsOf puts the sessions into the sidebar's groups, their sessions
+  // the newest first: by when they were created, not by their last
+  // change, else busy sessions would keep swapping places. The groups keep
+  // their places as sessions come and go: by folder, the folder groups
+  // first in their order, then the folders by name; by machine, the
+  // starred ones, this one, then by name; by status, in the order below.
   function groupsOf(list) {
-    const newest = (x, y) => y.a.createdAtMs - x.a.createdAtMs || x.a.id.localeCompare(y.a.id);
+    const newest = (x, y) => (y.a.createdAtMs || 0) - (x.a.createdAtMs || 0) || x.a.id.localeCompare(y.a.id);
     if (U.groupBy === 'none') return [{ key: 'all', label: 'Sessions', items: list.sort(newest) }];
     const map = new Map();
     const put = (key, text, x, extra) => {
@@ -847,16 +862,332 @@
       } else if (U.groupBy === 'machine') {
         put('m:' + x.host, hostName(x.host), x, { machine: x.host });
       } else {
+        const fg = groupOf(x.host, x.a);
         const f = folderOf(x.a);
-        put('f:' + x.host + ':' + f, baseName(f) || f || 'no folder', x, { folder: f, host: x.host });
+        if (fg) put('g:' + fg.id, fg.name, x, { fg });
+        else put('f:' + x.host + ':' + f, baseName(f) || f || 'no folder', x, { folder: f, host: x.host });
       }
     }
     const groups = [...map.values()];
     for (const g of groups) g.items.sort(newest);
+    const byName = (x, y) => x.label.localeCompare(y.label, undefined, { sensitivity: 'base', numeric: true });
     if (U.groupBy === 'status') groups.sort((x, y) => x.key.localeCompare(y.key));
-    else if (U.groupBy === 'machine') groups.sort((x, y) => byStar({ id: x.machine }, { id: y.machine }) || newest(x.items[0], y.items[0]));
-    else groups.sort((x, y) => newest(x.items[0], y.items[0]));
+    else if (U.groupBy === 'machine') groups.sort((x, y) => byStar({ id: x.machine }, { id: y.machine }) || (x.machine ? 1 : 0) - (y.machine ? 1 : 0) || byName(x, y));
+    else {
+      const at = (g) => (g.fg ? S.groups.indexOf(g.fg) : S.groups.length);
+      groups.sort((x, y) => at(x) - at(y) || byName(x, y) || hostName(x.host).localeCompare(hostName(y.host)) || (x.folder || '').localeCompare(y.folder || ''));
+    }
     return groups;
+  }
+
+  // ---------------------------------------------------------- folder groups
+  //
+  // Folders of any machine put under one name and a color (groups.go, the
+  // daemon's groups.json). Grouped by folder, the sidebar shows their
+  // sessions together, the groups first and in their order; grouped
+  // otherwise, each of their rows carries the group's tag. A folder is in
+  // one group at most.
+
+  const GROUP_COLORS = [['red', 'Red'], ['orange', 'Orange'], ['yellow', 'Yellow'], ['green', 'Green'], ['cyan', 'Cyan'], ['blue', 'Blue'], ['purple', 'Purple'], ['pink', 'Pink']];
+
+  // Groups name machines by server id, where the page says '' for this one.
+  const machineId = (host) => host || (S.server && S.server.id) || '';
+  const hostOfMachine = (id) => (id && id === machineId('') ? '' : id);
+  const folderKey = (f) => f.machine + '\n' + f.path;
+  const inFolder = (dir, top) => !!dir && (dir === top || dir.startsWith(top.endsWith('/') ? top : top + '/'));
+
+  // groupOf is the folder group session a of host works in: the one whose
+  // folder holds the session's folder, or the checkout its worktree
+  // belongs to, the deepest such folder winning. null if none.
+  function groupOf(host, a) {
+    if (!S.groups.length) return null;
+    const m = machineId(host);
+    const wt = worktreeOf(a);
+    const dirs = [folderOf(a), wt ? wt.main : ''];
+    let best = null;
+    let depth = -1;
+    for (const g of S.groups) {
+      for (const f of g.folders || []) {
+        if (f.machine === m && f.path.length > depth && dirs.some((d) => inFolder(d, f.path))) {
+          best = g;
+          depth = f.path.length;
+        }
+      }
+    }
+    return best;
+  }
+
+  // folderGroup is the group folder path of host is in by name, not by a
+  // folder above it.
+  const folderGroup = (host, path) => S.groups.find((g) => (g.folders || []).some((f) => f.machine === machineId(host) && f.path === path)) || null;
+
+  // machineLabel is what the dashboard calls machine id, short.
+  function machineLabel(id) {
+    const m = pickerHosts().find((x) => x.id === hostOfMachine(id));
+    return m ? m.name.replace(/\.local\.?$/i, '') : 'a machine not around';
+  }
+
+  // groupWhat lists a group's folders by name (long: path and machine, a line each).
+  function groupWhat(g, long) {
+    const fs = g.folders || [];
+    if (!fs.length) return 'no folders';
+    return long ? fs.map((f) => shortPath(f.path) + ' · ' + machineLabel(f.machine)).join('\n') : fs.map((f) => baseName(f.path) || f.path).join(', ');
+  }
+
+  // groupSwatch is a group's color, a small square (state badges are round).
+  const groupSwatch = (g) => h('span', { class: 'grp-sw', 'data-gc': g.color || null, 'aria-hidden': 'true' });
+
+  // groupTag names the group of a session on its row where the list is
+  // not grouped by folder groups.
+  const groupTag = (g) => h('span', { class: 'grp-tag', 'data-gc': g.color || null, title: 'Folder group ' + g.name }, h('span', null, g.name));
+
+  const groupErr = (e) => (e.status === 404 ? 'this fleet cannot group folders yet: update it first' : e.message);
+
+  // saveGroups sends every group, in their order, to the daemon.
+  async function saveGroups(list) {
+    const r = await api('PUT', '/api/groups', { groups: list });
+    S.groups = (r && r.groups) || [];
+    invalidate('groups');
+  }
+
+  // regroup is list with folder f in group id only (id '': in none).
+  const regroup = (list, id, f) => list.map((g) => ({
+    ...g,
+    folders: (g.folders || []).filter((x) => folderKey(x) !== folderKey(f)).concat(g.id === id ? [f] : []),
+  }));
+
+  async function putInGroup(g, host, path) {
+    const name = baseName(path) || path;
+    try {
+      await saveGroups(regroup(S.groups, g ? g.id : '', { machine: machineId(host), path }));
+      toast(g ? `${name} is in ${g.name} now` : `${name} is in no group now`);
+    } catch (e) {
+      toast(`Could not group ${name}: ${groupErr(e)}`, 'error');
+    }
+  }
+
+  async function moveGroup(g, by) {
+    const list = [...S.groups];
+    const i = list.findIndex((x) => x.id === g.id);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    try {
+      await saveGroups(list);
+    } catch (e) {
+      toast(`Could not move ${g.name}: ${groupErr(e)}`, 'error');
+    }
+  }
+
+  async function ungroup(g) {
+    try {
+      await saveGroups(S.groups.filter((x) => x.id !== g.id));
+      toast(`Ungrouped ${g.name}: its folders show on their own again`);
+    } catch (e) {
+      toast(`Could not ungroup ${g.name}: ${groupErr(e)}`, 'error');
+    }
+  }
+
+  // folderGroupMenu puts folder path of host in a group, a new one, or none.
+  function folderGroupMenu(anchor, host, path, label) {
+    openMenu(anchor, (el, close) => {
+      const now = folderGroup(host, path);
+      el.append(h('div', 'menu-l', `Put ${label} in a folder group`));
+      for (const fg of S.groups) {
+        el.append(mi({ custom: groupSwatch(fg), label: fg.name, sub: groupWhat(fg), checked: now === fg, onSelect: () => {
+          close();
+          if (now !== fg) putInGroup(fg, host, path);
+        } }));
+      }
+      el.append(mi({ icon: 'plus', label: 'New folder group…', onSelect: () => {
+        close();
+        groupDialog(null, { host, path });
+      } }));
+      if (now) {
+        el.append(h('div', 'menu-sep'), mi({ icon: 'x', label: `Take it out of ${now.name}`, onSelect: () => {
+          close();
+          putInGroup(null, host, path);
+        } }));
+      }
+    }, { label: `Folder group of ${label}`, alignRight: true });
+  }
+
+  // tagGroupMenu edits, moves or ungroups folder group g.
+  function tagGroupMenu(anchor, g) {
+    openMenu(anchor, (el, close) => {
+      const i = S.groups.indexOf(g);
+      const run = (fn) => () => {
+        close();
+        fn();
+      };
+      el.append(
+        mi({ icon: 'pencil', label: 'Edit the group…', sub: 'Name, color, folders', onSelect: run(() => groupDialog(g)) }),
+        mi({ icon: 'arrow-up', label: 'Move up', disabled: i <= 0, onSelect: run(() => moveGroup(g, -1)) }),
+        mi({ icon: 'arrow-down', label: 'Move down', disabled: i < 0 || i >= S.groups.length - 1, onSelect: run(() => moveGroup(g, 1)) }),
+        h('div', 'menu-sep'),
+        mi({ icon: 'layers', label: 'Ungroup', sub: 'Its folders show on their own again', onSelect: run(() => ungroup(g)) }));
+    }, { label: 'Folder group ' + g.name, alignRight: true });
+  }
+
+  // groupNewIn starts a session in a folder of group g: right away when
+  // it has one on a machine around, else from a menu of them.
+  function groupNewIn(anchor, g) {
+    const ids = pickerHosts().map((x) => x.id);
+    const fs = (g.folders || []).filter((f) => ids.includes(hostOfMachine(f.machine)));
+    if (fs.length === 1) return newIn(hostOfMachine(fs[0].machine), fs[0].path);
+    openMenu(anchor, (el, close) => {
+      el.append(h('div', 'menu-l', 'New session in'));
+      if (!fs.length) el.append(h('p', 'menu-note', 'None of its folders is on a machine around.'));
+      for (const f of fs) {
+        el.append(mi({ icon: 'folder', label: baseName(f.path) || f.path, sub: shortPath(f.path) + ' · ' + machineLabel(f.machine), onSelect: () => {
+          close(false);
+          newIn(hostOfMachine(f.machine), f.path);
+        } }));
+      }
+    }, { label: 'New session in ' + g.name, alignRight: true });
+  }
+
+  // groupCandidates are the folders a group can take: every machine's
+  // roots and the folders sessions run in. Each other machine is asked
+  // for its roots once (tried), then repaint runs.
+  function groupCandidates(tried, repaint) {
+    const out = new Map();
+    const put = (host, path, name) => {
+      const f = { machine: machineId(host), path };
+      if (path && !out.has(folderKey(f))) out.set(folderKey(f), { ...f, name: name || baseName(path) || path, where: machineLabel(f.machine) });
+    };
+    for (const x of pickerHosts()) {
+      const roots = x.id ? S.peerRoots.get(x.id) : S.roots;
+      if (x.id && roots === undefined && !tried.has(x.id) && hostUp(hostState(x.id))) {
+        tried.add(x.id);
+        loadPeerRoots(x.id).then(repaint);
+      }
+      for (const r of roots || []) put(x.id, r.path, r.name);
+    }
+    for (const { a, host } of allAgents()) if (!isFinished(a)) put(host, folderOf(a));
+    return [...out.values()].sort((x, y) => x.name.localeCompare(y.name, undefined, { sensitivity: 'base', numeric: true }) || x.where.localeCompare(y.where));
+  }
+
+  // groupDialog makes a folder group (g null; first, {host, path}, a
+  // folder to start with) or edits g: its name, color and folders.
+  function groupDialog(g, first) {
+    if (!admin) return;
+    let busy = false;
+    const folders = g ? (g.folders || []).map((f) => ({ ...f })) : first ? [{ machine: machineId(first.host), path: first.path }] : [];
+    let color = g ? g.color || '' : (GROUP_COLORS.find(([c]) => !S.groups.some((x) => x.color === c)) || GROUP_COLORS[0])[0];
+    const tried = new Set();
+    const name = h('input', { class: 'input', maxlength: 48, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'words', placeholder: 'e.g. Klixpert', value: g ? g.name : first ? baseName(first.path) : '' });
+    const colors = h('div', { class: 'gc-pick', role: 'radiogroup', 'aria-label': 'Color' },
+      [['', 'No color'], ...GROUP_COLORS].map(([c, text]) => h('label', { class: 'gc-opt', 'data-gc': c || null, title: text },
+        h('input', { type: 'radio', name: 'grp-color', value: c, checked: color === c, 'aria-label': text, onchange: () => {
+          color = c;
+        } }))));
+    const list = h('ul', 'gf-list');
+    const q = h('input', { class: 'input', type: 'search', placeholder: 'Find a folder to add', 'aria-label': 'Find a folder to add', autocomplete: 'off', spellcheck: 'false' });
+    const found = h('ul', { class: 'gf-list gf-found', 'aria-label': 'Folders to add' });
+    const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
+    const say = (text, err) => {
+      status.className = 'dlg-status' + (err ? ' err' : '');
+      status.textContent = text;
+    };
+    const hits = () => {
+      const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const have = new Set(folders.map(folderKey));
+      return groupCandidates(tried, paintFound).filter((c) => !have.has(folderKey(c)) && words.every((w) => (c.name + ' ' + c.path + ' ' + c.where).toLowerCase().includes(w)));
+    };
+    const addFolder = (c) => {
+      folders.push({ machine: c.machine, path: c.path });
+      paintList();
+      paintFound();
+    };
+    function paintList() {
+      fill(list, folders.length
+        ? folders.map((f, i) => h('li', 'gf-row', icon('folder'),
+          h('div', 'grow', h('div', 'trunc', baseName(f.path) || f.path), h('div', 'sub trunc', shortPath(f.path) + ' · ' + machineLabel(f.machine))),
+          iconBtn('x', `Take ${baseName(f.path) || f.path} out`, () => {
+            folders.splice(i, 1);
+            paintList();
+            paintFound();
+            q.focus();
+          })))
+        : h('li', 'gf-empty', 'No folders yet: add them below.'));
+    }
+    function paintFound() {
+      if (!found.isConnected && found.childElementCount) return;
+      const all = hits();
+      const shown = all.slice(0, q.value.trim() ? 8 : 5);
+      fill(found, shown.map((c) => {
+        const other = folderGroup(hostOfMachine(c.machine), c.path);
+        const from = other && (!g || other.id !== g.id) ? ` · moves from ${other.name}` : '';
+        return h('li', null, h('button', { type: 'button', class: 'gf-row gf-add', onclick: () => addFolder(c) }, icon('plus'),
+          h('div', 'grow', h('div', 'trunc', c.name), h('div', 'sub trunc', shortPath(c.path) + ' · ' + c.where + from))));
+      }),
+      all.length > shown.length ? h('li', 'gf-empty', `${all.length - shown.length} more: type to narrow them down`) : null,
+      !all.length ? h('li', 'gf-empty', q.value.trim() ? 'No folder matches.' : 'No other folders known.') : null);
+    }
+    q.addEventListener('input', paintFound);
+    q.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' || ev.isComposing) return;
+      ev.preventDefault();
+      const c = hits()[0];
+      if (c && q.value.trim()) {
+        addFolder(c);
+        q.value = '';
+        paintFound();
+      }
+    });
+    const submit = h('button', { type: 'submit', class: 'btn primary', form: 'grp-form' }, g ? 'Save' : 'Make the group');
+    const form = h('form', { class: 'grp-form', id: 'grp-form', novalidate: true },
+      h('label', 'field', h('span', 'field-l', 'Name'), name),
+      h('div', 'field', h('span', 'field-l', 'Color'), colors),
+      h('div', 'field', h('span', 'field-l', 'Folders'),
+        h('span', 'field-hint', 'Sessions in these folders, and in the folders inside them, show together in the sidebar. A folder is in one group at most.'),
+        list, q, found),
+      status);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (busy) return;
+      const n = name.value.trim();
+      if (!n) {
+        say('The group needs a name.', true);
+        name.focus();
+        return;
+      }
+      busy = true;
+      submit.disabled = true;
+      say('Saving…');
+      const mine = { id: g ? g.id : '', name: n, color, folders };
+      // A folder is in one group: this one takes its folders from the others.
+      const taken = new Set(folders.map(folderKey));
+      const list2 = S.groups.map((x) => (g && x.id === g.id ? mine : { ...x, folders: (x.folders || []).filter((f) => !taken.has(folderKey(f))) }));
+      if (!list2.includes(mine)) list2.push(mine);
+      try {
+        await saveGroups(list2);
+      } catch (e) {
+        busy = false;
+        submit.disabled = false;
+        say(`Could not save: ${groupErr(e)}`, true);
+        return;
+      }
+      busy = false;
+      closeDialog();
+      toast(g ? `Saved ${n}` : `Made the folder group ${n}`);
+    });
+    paintList();
+    paintFound();
+    openDialog({
+      id: 'grp-form', title: g ? 'Edit ' + g.name : 'New folder group',
+      sub: g ? '' : 'Its sessions show together in the sidebar, above the other folders, in its color.',
+      body: form,
+      foot: [
+        g ? h('button', { type: 'button', class: 'btn left', onclick: () => {
+          closeDialog();
+          ungroup(g);
+        } }, icon('layers'), 'Ungroup') : null,
+        h('button', { type: 'button', class: 'btn', onclick: closeDialog }, 'Cancel'), submit],
+      focus: touch() ? null : name,
+      canClose: () => !busy,
+    });
   }
 
   const HISTORY_MAX = 100;
@@ -988,6 +1319,7 @@
       kids.push(h('p', 'side-empty', words.length ? `No session${qf ? ' under ' + qf.label : ''}${U.qh !== null ? ' on ' + hostName(U.qh) : ''} matches “${U.q}”.` : qf ? qf.none.replace(/\.$/, U.qh !== null ? ` on ${hostName(U.qh)}.` : '.') : U.qh !== null ? `No session runs on ${hostName(U.qh)}.` : admin ? 'No sessions yet. Start one with New session.' : 'No sessions yet.'));
     }
 
+    const byFolder = U.groupBy === 'folder';
     for (const g of groupsOf(live)) {
       const open = !U.collapsed.has(g.key) || !!words.length;
       const toggle = h('button', { type: 'button', class: 'grp-toggle', 'aria-expanded': String(open), onclick: () => {
@@ -995,13 +1327,21 @@
         else U.collapsed.delete(g.key);
         save('fleet.collapsed', [...U.collapsed]);
         renderSideList();
-      } }, icon('chevron-down'), h('span', 'trunc', g.label), g.items.length > 1 ? h('span', 'grp-count', String(g.items.length)) : null);
-      toggle.title = g.folder ? shortPath(g.folder) : '';
-      const where = g.host && U.groupBy === 'folder' ? h('span', 'grp-where', hostName(g.host)) : null;
-      const addBtn = admin && g.folder ? h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${shortPath(g.folder)}`, onclick: () => newIn(g.host, g.folder) }, icon('plus')) : null;
-      kids.push(h('section', { class: 'grp', 'aria-label': g.label },
-        h('div', 'grp-h', toggle, where, addBtn),
-        open ? h('ul', 'rows', g.items.map(sessionRow)) : null));
+      } }, icon('chevron-down'), g.fg ? groupSwatch(g.fg) : null, h('span', 'trunc', g.label), g.items.length > 1 ? h('span', 'grp-count', String(g.items.length)) : null);
+      toggle.title = g.fg ? groupWhat(g.fg, true) : g.folder ? shortPath(g.folder) : '';
+      const where = g.host && byFolder ? h('span', 'grp-where', hostName(g.host)) : null;
+      const menu = (label, fn) => h('button', { type: 'button', class: 'icon-btn grp-more', 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => fn(ev.currentTarget) }, icon('more'));
+      let acts = null;
+      if (admin && g.fg) {
+        acts = [h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${g.label}`, onclick: (ev) => groupNewIn(ev.currentTarget, g.fg) }, icon('plus')),
+          menu(`Edit, move or ungroup ${g.label}`, (el) => tagGroupMenu(el, g.fg))];
+      } else if (admin && g.folder) {
+        acts = [h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${shortPath(g.folder)}`, onclick: () => newIn(g.host, g.folder) }, icon('plus')),
+          menu(`Put ${g.label} in a folder group`, (el) => folderGroupMenu(el, g.host, g.folder, g.label))];
+      }
+      kids.push(h('section', { class: 'grp' + (g.fg ? ' tagged' : ''), 'data-gc': g.fg ? g.fg.color || null : null, 'aria-label': g.fg ? 'Folder group ' + g.label : g.label },
+        h('div', 'grp-h', toggle, where, acts ? h('span', 'grp-acts', acts) : null),
+        open ? h('ul', 'rows', g.items.map((x) => sessionRow(x, !byFolder))) : null));
     }
 
     if (done.length) {
@@ -1011,7 +1351,7 @@
         renderSideList();
       } }, icon('chevron-down'), 'Archived', h('span', 'grp-count', String(done.length)));
       kids.push(h('section', { class: 'grp archived', 'aria-label': 'Archived' }, h('div', 'grp-h', toggle),
-        open ? [h('ul', 'rows', done.slice(0, HISTORY_MAX).map(sessionRow)),
+        open ? [h('ul', 'rows', done.slice(0, HISTORY_MAX).map((x) => sessionRow(x, true))),
           done.length > HISTORY_MAX ? h('p', 'more-row', `${done.length - HISTORY_MAX} older ones: search finds them`) : null] : null));
     }
 
@@ -1069,11 +1409,13 @@
     return h('span', { class: 'wt-mark', title, role: 'img', 'aria-label': wt.dir ? 'In a git worktree' : 'Worked in a git worktree' }, icon('worktree'));
   }
 
-  // subLine says in a few words what is going on in session a of host.
-  function subLine(a, host) {
+  // subLine says in a few words what is going on in session a of host;
+  // tags: with the tag of its folder group, if it is in one.
+  function subLine(a, host, tags) {
     const k = stateKey(a);
     const mark = wtMark(a);
-    const out = [hostPill(host), mark];
+    const fg = groupOf(host, a);
+    const out = [hostPill(host), tags && fg ? groupTag(fg) : null, mark];
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
     if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
@@ -1088,7 +1430,7 @@
     } else {
       const branch = !a.branch ? '' : mark ? [mark, ' ' + a.branch] : '⎇ ' + a.branch;
       if (branch) out.pop(); // the mark stands for the branch sign
-      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
+      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' || fg ? baseName(folderOf(a)) : ''].filter(Boolean);
       if (k === 'exited') bits.unshift(a.exitCode ? `Ended · exit ${a.exitCode}` : 'Ended');
       out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : shortPath(folderOf(a))));
     }
@@ -1118,7 +1460,9 @@
     return chips.length ? h('div', 'row-chips', chips) : null;
   }
 
-  function sessionRow({ a, host }) {
+  // sessionRow is the row of session a of host; tags: with the tag of its
+  // folder group (where the list is not grouped by them).
+  function sessionRow({ a, host }, tags) {
     const key = agentKey(host, a.id);
     const cur = U.view === 'chat' && U.key === key;
     const done = isFinished(a);
@@ -1134,7 +1478,7 @@
     avatar(a, host),
     h('div', 'row-main',
       h('div', 'row-top', h('span', 'row-name', label(a)), relTime(a.updatedAtMs, 'row-time')),
-      h('div', 'row-sub', subLine(a, host), unread ? h('span', 'unread-dot') : null),
+      h('div', 'row-sub', subLine(a, host, tags), unread ? h('span', 'unread-dot') : null),
       a.note ? h('div', 'row-note', icon('note'), h('span', null, a.note)) : null,
       rowChips(a),
       h('span', 'sr-only', [k === 'working' ? 'working' : '', unread ? 'new reply' : ''].filter(Boolean).join(', '))));
@@ -9307,6 +9651,7 @@
     return h('div', 'root-row',
       h('div', 'root-main',
         h('div', 'root-name', h('span', 'trunc', r.name),
+          folderGroup(m.id, r.path) ? groupTag(folderGroup(m.id, r.path)) : null,
           r.trust ? h('span', { class: 'trust', title: 'Agents skip the “Do you trust this folder?” prompt' }, 'trusted') : null,
           r.adapters && r.adapters.length ? h('span', 'muted mono', r.adapters.join(' · ')) : null),
         h('div', { class: 'root-path', title: r.path }, shortPath(r.path))),
@@ -9316,6 +9661,7 @@
           h('button', { type: 'button', class: 'btn danger sm', 'data-focus': 'remove-' + key, onclick: () => removeRoot(m.id, r.name) }, 'Remove'))
         : h('div', 'root-acts',
           iconBtn('plus', `New session in ${r.name}`, () => newIn(m.id, r.path)),
+          iconBtn('layers', `Put ${r.name} in a folder group`, (ev) => folderGroupMenu(ev.currentTarget, m.id, r.path, r.name), { attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false' } }),
           iconBtn('pencil', `Edit ${r.name}`, () => openRootPicker(m.id, r)),
           iconBtn('trash', `Remove ${r.name}`, () => {
             rootsUI.confirm = key;
@@ -10595,6 +10941,10 @@
       RENDER.peers();
       renderSideList();
     },
+    groups: () => {
+      renderSideList();
+      if (U.view === 'devices') renderDevices();
+    },
     roots: () => {
       if (U.view === 'devices') renderDevices();
       if (!launch.host && launch.loaded === '') launchRootsChanged();
@@ -10670,6 +11020,10 @@
       case 'labels':
         S.labels = msg.labels || {};
         invalidate('labels');
+        break;
+      case 'groups':
+        S.groups = msg.groups || [];
+        invalidate('groups');
         break;
       case 'roots':
         S.roots = msg.roots || [];
@@ -11180,6 +11534,7 @@
     S.roots = s.roots || [];
     S.workDir = s.workDir || '';
     S.labels = s.labels || {};
+    S.groups = s.groups || [];
     for (const a of s.agents || []) if (a && a.id) S.agents.set(a.id, a);
     if (!getToken()) return;
     for (const [host, list] of Object.entries(s.remote || {})) {
@@ -11195,7 +11550,7 @@
     if (!S.snapshotDone) return;
     const remote = {};
     for (const [host, r] of S.remote) remote[host] = [...r.agents.values()];
-    save(SNAP_KEY, { v: SNAP_V, server: S.server, devices: S.devices, peers: S.peers, roots: S.roots, workDir: S.workDir, labels: S.labels, agents: [...S.agents.values()], remote });
+    save(SNAP_KEY, { v: SNAP_V, server: S.server, devices: S.devices, peers: S.peers, roots: S.roots, workDir: S.workDir, labels: S.labels, groups: S.groups, agents: [...S.agents.values()], remote });
   }
 
   function snapshotSoon() {

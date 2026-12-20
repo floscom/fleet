@@ -285,6 +285,7 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("DELETE /api/roots/{name}", s.apiRemoveRoot)
 	admin.HandleFunc("PUT /api/workdir", s.apiSetWorkDir)
 	admin.HandleFunc("PUT /api/machines/{id}", s.apiSetLabel)
+	admin.HandleFunc("PUT /api/groups", s.apiSetGroups)
 	admin.HandleFunc("GET /api/repos", s.apiRepos)
 	admin.HandleFunc("POST /api/repos/clone", s.apiCloneRepo)
 	admin.HandleFunc("POST /api/uploads", s.apiUpload)

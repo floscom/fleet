@@ -668,9 +668,14 @@ daemon.
 ## Web dashboard
 
 A live dashboard at `http://SERVER:7421/` — a chat app for your sessions.
-On desktop the sessions sit in a sidebar, grouped by folder (or machine,
-or not at all), and the open one fills the rest; on a phone the list is
-the home screen and a session fills the screen. **Devices** shows the
+On desktop the sessions sit in a sidebar, grouped by folder (or status,
+machine, or not at all), and the open one fills the rest; on a phone the
+list is the home screen and a session fills the screen. Folders that
+belong together can be put in a **folder group** with a name and a color
+(the "…" on a folder's header, or the layers button beside a root in
+Devices): their sessions then show together, above the other folders,
+whatever machine they run on. Groups stay where you put them; folders are
+sorted by name, so starting a session never moves the list around. **Devices** shows the
 machines of the fleet: health, agent CLIs, plan usage and roots; elsewhere
 a dot per machine shows whether it's online. The page updates over a
 WebSocket as agents start, change state or exit, and follows the device's

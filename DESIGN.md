@@ -75,7 +75,17 @@ component), `theme.js` (applies the theme before the first paint) and
   (question, current step, workflow progress, limit, last reply), optional
   note line, time, pull request chips. Unread (a turn ended while you were
   elsewhere) = bold title + dot. Grouped by folder by default; status,
-  machine or none from the list's group menu.
+  machine or none from the list's group menu. Groups keep their places
+  as sessions come and go: folder groups first in their order, then
+  folders A–Z (by machine: starred, this one, then A–Z); only the
+  sessions inside a group go newest first.
+- Folder groups: folders of any machine under one name and a color
+  (daemon's `groups.json`, `PUT /api/groups`, the "groups" message).
+  Their sessions show under one header with a square swatch (state badges
+  are round) and a rail in the group's color along the rows; grouped
+  otherwise, rows carry a tag with the color. Made and edited from a
+  group header's "…" menu, the group menu, or a folder's layers button
+  in Devices.
 - Composer: one component for chat and new session. New session adds a
   context row (machine, folder, checkout, options). Pickers are menus on
   desktop and bottom sheets on phones. `@name` in its prompt lists roots

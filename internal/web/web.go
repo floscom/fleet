@@ -212,6 +212,9 @@ type Options struct {
 	// LabelsPath keeps the names and stars the dashboard gives the
 	// fleet's machines (labels.go). Empty disables them.
 	LabelsPath string
+	// GroupsPath keeps the dashboard's folder groups (groups.go). Empty
+	// disables them.
+	GroupsPath string
 	// Skills is this machine's shared skills, kept the same as the other
 	// daemons' holding the fleet key (skills.go). Nil shares none.
 	Skills *skills.Store
@@ -251,6 +254,8 @@ type Server struct {
 	skillKick chan struct{}
 	// labels names and stars machines; nil when disabled.
 	labels *labelStore
+	// groups puts folders in groups; nil when disabled.
+	groups *groupStore
 }
 
 // webPorts are the dashboard ports to look for on the tailnet: this
@@ -307,6 +312,14 @@ func New(opts Options) (*Server, error) {
 			s.labels = &labelStore{path: opts.LabelsPath, m: map[string]MachineLabel{}}
 		}
 		s.hub.labels = labelsMsg(s.labels.all())
+	}
+	if opts.GroupsPath != "" {
+		var err error
+		if s.groups, err = openGroups(opts.GroupsPath); err != nil {
+			opts.Log.Warn("folder groups unreadable, starting without", "path", opts.GroupsPath, "err", err)
+			s.groups = &groupStore{path: opts.GroupsPath, list: []FolderGroup{}}
+		}
+		s.hub.groups = groupsMsg(s.groups.all())
 	}
 	return s, nil
 }
@@ -854,7 +867,9 @@ type hub struct {
 	devices  []byte
 	peers    []byte
 	// labels is the "labels" message: machine names and stars (labels.go).
-	labels  []byte
+	labels []byte
+	// groups is the "groups" message: the folder groups (groups.go).
+	groups  []byte
 	peerSet map[string]*peerEntry
 	// browsed is set once the first mDNS browse finished; "peers" messages
 	// carry it as "complete" so the browser does not take the LAN list
@@ -1001,8 +1016,8 @@ func (h *hub) join(ctx context.Context) *client {
 		}
 		return bytes.Compare(entries[i].msg, entries[j].msg) < 0
 	})
-	c := &client{send: make(chan []byte, len(entries)+6+clientBuffer)}
-	for _, b := range [][]byte{hello, h.devices, h.peers, h.labels, h.roots} {
+	c := &client{send: make(chan []byte, len(entries)+7+clientBuffer)}
+	for _, b := range [][]byte{hello, h.devices, h.peers, h.labels, h.groups, h.roots} {
 		if b != nil {
 			c.send <- b
 		}
