@@ -871,11 +871,25 @@
     const groups = [...map.values()];
     for (const g of groups) g.items.sort(newest);
     const byName = (x, y) => x.label.localeCompare(y.label, undefined, { sensitivity: 'base', numeric: true });
+    const byFolderName = (x, y) => byName(x, y) || hostName(x.host).localeCompare(hostName(y.host)) || (x.folder || '').localeCompare(y.folder || '');
+    // A folder group keeps its sessions by folder too (subs), the folders
+    // by name, as the folders outside the groups.
+    for (const g of groups) {
+      if (!g.fg) continue;
+      const subs = new Map();
+      for (const x of g.items) {
+        const f = folderOf(x.a);
+        const key = 'f:' + x.host + ':' + f;
+        if (!subs.has(key)) subs.set(key, { key, label: baseName(f) || f || 'no folder', folder: f, host: x.host, items: [] });
+        subs.get(key).items.push(x);
+      }
+      g.subs = [...subs.values()].sort(byFolderName);
+    }
     if (U.groupBy === 'status') groups.sort((x, y) => x.key.localeCompare(y.key));
     else if (U.groupBy === 'machine') groups.sort((x, y) => byStar({ id: x.machine }, { id: y.machine }) || (x.machine ? 1 : 0) - (y.machine ? 1 : 0) || byName(x, y));
     else {
       const at = (g) => (g.fg ? S.groups.indexOf(g.fg) : S.groups.length);
-      groups.sort((x, y) => at(x) - at(y) || byName(x, y) || hostName(x.host).localeCompare(hostName(y.host)) || (x.folder || '').localeCompare(y.folder || ''));
+      groups.sort((x, y) => at(x) - at(y) || byFolderName(x, y));
     }
     return groups;
   }
@@ -1320,28 +1334,44 @@
     }
 
     const byFolder = U.groupBy === 'folder';
+    // A header's toggle folds the group of key; a search shows them all open.
+    const isOpen = (key) => !U.collapsed.has(key) || !!words.length;
+    const toggleOf = (key, items, ...label) => h('button', { type: 'button', class: 'grp-toggle', 'aria-expanded': String(isOpen(key)), onclick: () => {
+      if (isOpen(key)) U.collapsed.add(key);
+      else U.collapsed.delete(key);
+      save('fleet.collapsed', [...U.collapsed]);
+      renderSideList();
+    } }, icon('chevron-down'), label, items.length > 1 ? h('span', 'grp-count', String(items.length)) : null);
+    const menu = (label, fn) => h('button', { type: 'button', class: 'icon-btn grp-more', 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => fn(ev.currentTarget) }, icon('more'));
+    // folderActs start a session in folder path of host and put it in a folder group.
+    const folderActs = (host, path, name) => (admin && path ? h('span', 'grp-acts',
+      h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${name}`, title: `New session in ${shortPath(path)}`, onclick: () => newIn(host, path) }, icon('plus')),
+      menu(`Put ${name} in a folder group`, (el) => folderGroupMenu(el, host, path, name))) : null);
     for (const g of groupsOf(live)) {
-      const open = !U.collapsed.has(g.key) || !!words.length;
-      const toggle = h('button', { type: 'button', class: 'grp-toggle', 'aria-expanded': String(open), onclick: () => {
-        if (open) U.collapsed.add(g.key);
-        else U.collapsed.delete(g.key);
-        save('fleet.collapsed', [...U.collapsed]);
-        renderSideList();
-      } }, icon('chevron-down'), g.fg ? groupSwatch(g.fg) : null, h('span', 'trunc', g.label), g.items.length > 1 ? h('span', 'grp-count', String(g.items.length)) : null);
+      const open = isOpen(g.key);
+      const toggle = toggleOf(g.key, g.items, g.fg ? groupSwatch(g.fg) : null, h('span', 'trunc', g.label));
       toggle.title = g.fg ? groupWhat(g.fg, true) : g.folder ? shortPath(g.folder) : '';
       const where = g.host && byFolder ? h('span', 'grp-where', hostName(g.host)) : null;
-      const menu = (label, fn) => h('button', { type: 'button', class: 'icon-btn grp-more', 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => fn(ev.currentTarget) }, icon('more'));
       let acts = null;
       if (admin && g.fg) {
-        acts = [h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${g.label}`, onclick: (ev) => groupNewIn(ev.currentTarget, g.fg) }, icon('plus')),
-          menu(`Edit, move or ungroup ${g.label}`, (el) => tagGroupMenu(el, g.fg))];
-      } else if (admin && g.folder) {
-        acts = [h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${shortPath(g.folder)}`, onclick: () => newIn(g.host, g.folder) }, icon('plus')),
-          menu(`Put ${g.label} in a folder group`, (el) => folderGroupMenu(el, g.host, g.folder, g.label))];
-      }
+        acts = h('span', 'grp-acts',
+          h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${g.label}`, title: `New session in ${g.label}`, onclick: (ev) => groupNewIn(ev.currentTarget, g.fg) }, icon('plus')),
+          menu(`Edit, move or ungroup ${g.label}`, (el) => tagGroupMenu(el, g.fg)));
+      } else if (g.folder) acts = folderActs(g.host, g.folder, g.label);
+      // A folder group's sessions show by folder, each under a header of
+      // its own: the folder icon, its name, and its machine if not this one.
+      let body = null;
+      if (open && g.subs) {
+        body = h('div', 'grp-body', g.subs.map((s) => {
+          const t = toggleOf(s.key, s.items, icon('folder', 'grp-fi'), h('span', 'trunc', s.label));
+          t.title = s.folder ? shortPath(s.folder) : '';
+          return h('section', { class: 'grp-fold', 'aria-label': 'Folder ' + s.label },
+            h('div', 'grp-h', t, s.host ? h('span', 'grp-where', hostName(s.host)) : null, folderActs(s.host, s.folder, s.label)),
+            isOpen(s.key) ? h('ul', 'rows', s.items.map((x) => sessionRow(x, false))) : null);
+        }));
+      } else if (open) body = h('ul', 'rows', g.items.map((x) => sessionRow(x, !byFolder)));
       kids.push(h('section', { class: 'grp' + (g.fg ? ' tagged' : ''), 'data-gc': g.fg ? g.fg.color || null : null, 'aria-label': g.fg ? 'Folder group ' + g.label : g.label },
-        h('div', 'grp-h', toggle, where, acts ? h('span', 'grp-acts', acts) : null),
-        open ? h('ul', 'rows', g.items.map((x) => sessionRow(x, !byFolder))) : null));
+        h('div', 'grp-h', toggle, where, acts), body));
     }
 
     if (done.length) {
@@ -1430,7 +1460,7 @@
     } else {
       const branch = !a.branch ? '' : mark ? [mark, ' ' + a.branch] : '⎇ ' + a.branch;
       if (branch) out.pop(); // the mark stands for the branch sign
-      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' || fg ? baseName(folderOf(a)) : ''].filter(Boolean);
+      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
       if (k === 'exited') bits.unshift(a.exitCode ? `Ended · exit ${a.exitCode}` : 'Ended');
       out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : shortPath(folderOf(a))));
     }

@@ -82,7 +82,9 @@ component), `theme.js` (applies the theme before the first paint) and
 - Folder groups: folders of any machine under one name and a color
   (daemon's `groups.json`, `PUT /api/groups`, the "groups" message).
   Their sessions show under one header with a square swatch (state badges
-  are round) and a rail in the group's color along the rows; grouped
+  are round) and a rail in the group's color along the rows; inside it,
+  each folder keeps a header of its own (one step in, folder icon in the
+  group's color, its machine if not this one, foldable); grouped
   otherwise, rows carry a tag with the color. Made and edited from a
   group header's "…" menu, the group menu, or a folder's layers button
   in Devices.

@@ -595,7 +595,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 }
 @media (hover: hover) { .grp-toggle:hover { color: var(--fg); } }
 .grp-toggle .i { width: 14px; height: 14px; transition: rotate 0.15s var(--ease); }
-.grp-toggle[aria-expanded="false"] .i { rotate: -90deg; }
+.grp-toggle[aria-expanded="false"] > .i:first-child { rotate: -90deg; }
 .grp-count { font-weight: 500; font-variant-numeric: tabular-nums; }
 /* The folder name keeps its room; the machine name gives way first and
    ends in an ellipsis on the same line. Its huge shrink factor leaves
@@ -627,13 +627,20 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 [data-gc="purple"] { --gc: light-dark(#7c4ae6, #b394ff); }
 [data-gc="pink"] { --gc: light-dark(#d5408a, #ff8ac4); }
 .grp-sw { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--gc, var(--fg-4)); }
-.grp.tagged .grp-toggle { color: var(--fg-2); }
-.grp.tagged > .rows { position: relative; }
-.grp.tagged > .rows::before {
+.grp.tagged > .grp-h .grp-toggle { color: var(--fg); }
+.grp-body { position: relative; }
+.grp-body::before {
   content: ""; position: absolute; left: 1px; top: 3px; bottom: 3px;
   width: 3px; border-radius: 2px;
   background: var(--gc, var(--fg-4));
 }
+/* A folder of a folder group: a header of its own inside the group, one
+   step in, the folder icon before its name. */
+.grp-fold > .grp-h { padding-left: 18px; }
+.grp-fold .grp-toggle { color: var(--fg-2); gap: 6px; }
+.grp-fold .grp-toggle > .i:first-child { width: 12px; height: 12px; margin-right: -2px; color: var(--fg-3); }
+.grp-fold .grp-toggle .grp-fi { color: var(--gc, var(--fg-3)); }
+.grp-fold > .rows { padding-left: 14px; }
 .mi .grp-sw { margin: 0 3.5px; }
 .grp-tag {
   display: inline-flex; align-items: center; gap: 5px;
