@@ -1672,12 +1672,14 @@
     const sig = [x.a, tags, U.view === 'chat' && U.key === key, splitShows(key), isUnread(x.host, x.a), isSnoozed(x.a), S.workflows.get(key),
       U.groupBy, S.server, S.peers, S.labels, S.groups, admin, new Date().getDate()];
     const had = ROWS.get(key);
-    if (had && sig.every((v, i) => v === had.sig[i]) && !had.li.classList.contains('swiping')) {
+    const open = !!had && !!swipe.open && swipe.open.parentElement === had.li;
+    if (had && sig.every((v, i) => v === had.sig[i]) && (open || !had.li.classList.contains('swiping'))) {
       const t = had.li.querySelector('.row-time');
       t.textContent = rel(Number(t.dataset.ts));
       return had.li;
     }
     const li = drawRow(x, tags);
+    if (open) keepOpen(had.li, li);
     ROWS.set(key, { li, sig });
     return li;
   }
@@ -1706,9 +1708,19 @@
     const li = h('li', 'row-wrap', row);
     if (admin) {
       const act = endAction(a);
-      li.prepend(h('button', { type: 'button', class: 'swipe-act ' + (done ? 'delete' : 'archive'), tabindex: '-1', 'aria-hidden': 'true', onclick: () => endSwiped(host, a) },
-        h('span', 'swipe-in', icon(done ? 'trash' : 'archive'), act.label)));
-      li._end = () => endSwiped(host, a);
+      const swipeAct = (cls, ic, text, fn) => {
+        const b = h('button', { type: 'button', class: 'swipe-act ' + cls, tabindex: '-1', 'aria-hidden': 'true', onclick: () => {
+          closeSwipe(swipe.open);
+          swipe.open = null;
+          fn(b);
+        } }, h('span', 'swipe-in', icon(ic), text));
+        return b;
+      };
+      li.prepend(swipeAct(done ? 'delete' : 'archive', done ? 'trash' : 'archive', act.label, () => confirmEnd(host, a)));
+      if (!done) {
+        li.prepend(isSnoozed(a) ? swipeAct('start', 'bell', 'Wake', () => snooze(host, a, 0))
+          : swipeAct('start', 'snooze', 'Snooze', (b) => snoozeMenu(b, host, a)));
+      }
       li.append(h('div', 'row-acts',
         iconBtn('note', a.note ? 'Edit the note' : 'Add a note', (ev) => noteEditor(ev.currentTarget, host, a)),
         done ? null : iconBtn('snooze', isSnoozed(a) ? `Snoozed until ${clock(a.snoozedUntilMs)}` : 'Snooze', (ev) => snoozeMenu(ev.currentTarget, host, a), { attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false' } }),
@@ -1798,22 +1810,42 @@
   // ------------------------------------------------------------ row swipes
   //
   // On phones and tablets a session row swiped to the left uncovers its end action
-  // (Archive, or Delete for a finished one), done by a tap. Swiped on past
-  // FULL of its width, letting go asks right away. A quick flick opens or
-  // closes it whatever the distance. One row is open at a time; a tap
-  // elsewhere or a scroll closes it. The list is not rendered again while a
-  // finger drags a row.
+  // (Archive, or Delete for a finished one), swiped to the right Snooze (Wake
+  // for a snoozed one, nothing for a finished one), done by a tap. Swiped on
+  // past FULL of its width, letting go does it right away: Archive and Delete
+  // ask first, Snooze asks for how long. A quick flick opens or closes it
+  // whatever the distance. A swipe keeps to the side it began on. One row is
+  // open at a time; a tap elsewhere or a scroll closes it. The list is not
+  // rendered again while a finger drags a row.
 
   const SWIPE_W = 84;
   const FULL = 0.55;
   const swipe = { open: null, drag: false, stale: false };
 
-  // setSwipe moves row to dx (<= 0), its action label along with it.
-  function setSwipe(row, dx, full) {
-    row.style.translate = dx ? dx + 'px 0' : '';
+  // swipeSide is the side row's action is on: 1 for the left one, uncovered
+  // to the right (.to-right), -1 for the right one.
+  const swipeSide = (row) => (row.parentElement?.classList.contains('to-right') ? 1 : -1);
+
+  // setSwipe moves row d px off its action, the action's label along with it.
+  function setSwipe(row, d, full) {
+    row.style.translate = d ? swipeSide(row) * d + 'px 0' : '';
     const wrap = row.parentElement;
-    wrap?.style.setProperty('--reveal', Math.max(0, -dx) + 'px');
-    wrap?.querySelector('.swipe-act')?.classList.toggle('full', !!full);
+    wrap?.style.setProperty('--reveal', Math.max(0, d) + 'px');
+    wrap?.classList.toggle('full', !!full);
+  }
+
+  // swipedAct is the action a row (its .row-wrap) uncovers on its side.
+  const swipedAct = (wrap) => wrap.querySelector(wrap.classList.contains('to-right') ? '.swipe-act.start' : '.swipe-act:not(.start)');
+
+  // keepOpen opens the row in li, drawn anew, as the one in old was, unless
+  // its action is another now (its session ended, or woke up).
+  function keepOpen(old, li) {
+    swipe.open = null;
+    li.classList.toggle('to-right', old.classList.contains('to-right'));
+    if (swipedAct(li)?.textContent !== swipedAct(old)?.textContent) return;
+    li.classList.add('swiping');
+    swipe.open = li.querySelector('.row');
+    setSwipe(swipe.open, SWIPE_W);
   }
 
   function closeSwipe(row) {
@@ -1822,13 +1854,6 @@
     setTimeout(() => {
       if (!row.style.translate) row.parentElement?.classList.remove('swiping');
     }, 340);
-  }
-
-  // endSwiped closes the open row and asks to end session a of host.
-  function endSwiped(host, a) {
-    if (swipe.open) closeSwipe(swipe.open);
-    swipe.open = null;
-    confirmEnd(host, a);
   }
 
   // A link to a session pressed, or pointed at for a moment, fetches its
@@ -1857,7 +1882,7 @@
 
   function wireSwipe() {
     const box = $('side-list');
-    let g = null; // {row, id, x0, y0, base, dx, on, w, full, t, v}
+    let g = null; // {row, id, x0, y0, side, base, d, on, w, full, t, v}; d, base: px off the action
     box.addEventListener('touchstart', (ev) => {
       if (g && g.on) return; // a second finger: the first one leads
       g = null;
@@ -1868,7 +1893,8 @@
         swipe.open = null;
       }
       const t = ev.touches[0];
-      g = { row, id: t.identifier, x0: t.clientX, y0: t.clientY, base: swipe.open === row ? -SWIPE_W : 0, dx: 0, on: false, w: row.offsetWidth, full: false, t: ev.timeStamp, v: 0 };
+      const base = swipe.open === row ? SWIPE_W : 0;
+      g = { row, id: t.identifier, x0: t.clientX, y0: t.clientY, side: swipeSide(row), base, d: base, on: false, w: row.offsetWidth, full: false, t: ev.timeStamp, v: 0 };
     }, { passive: true });
     box.addEventListener('touchmove', (ev) => {
       const t = g && [...ev.touches].find((x) => x.identifier === g.id);
@@ -1879,25 +1905,32 @@
         // The list scrolls already, or the finger goes up or down.
         if (!ev.cancelable || (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx))) return (g = null);
         if (Math.abs(mx) < 10 || Math.abs(mx) < 1.5 * Math.abs(my)) return;
+        const wrap = g.row.parentElement;
+        if (!g.base) {
+          // In the browser the edge swipe is its own back: not twice.
+          if (mx > 0 && g.x0 < 24 && !standalone()) return (g = null);
+          g.side = mx > 0 && wrap.querySelector('.swipe-act.start') ? 1 : -1;
+          wrap.classList.toggle('to-right', g.side > 0);
+        }
         g.on = true;
         swipe.drag = true;
-        g.row.parentElement.classList.add('swiping');
+        wrap.classList.add('swiping');
         g.row.style.transition = 'none';
         g.x0 = t.clientX - (mx > 0 ? 10 : -10); // no jump by the slop
       }
       ev.preventDefault(); // the list holds still while a row moves
-      let dx = g.base + t.clientX - g.x0;
-      // To the right of closed it gives a little, then stops.
-      if (dx > 0) dx = Math.min(dx * 0.25, 16);
-      dx = Math.max(dx, -g.w);
+      let d = g.base + g.side * (t.clientX - g.x0);
+      // Past closed it gives a little, then stops.
+      if (d < 0) d = Math.max(d * 0.25, -16);
+      d = Math.min(d, g.w);
       const dt = ev.timeStamp - g.t;
-      if (dt > 0) g.v = 0.6 * g.v + 0.4 * ((dx - g.dx) / dt);
+      if (dt > 0) g.v = 0.6 * g.v + 0.4 * ((d - g.d) / dt);
       g.t = ev.timeStamp;
-      g.dx = dx;
-      const full = -dx > g.w * FULL;
+      g.d = d;
+      const full = d > g.w * FULL;
       if (full !== g.full && navigator.vibrate) navigator.vibrate(8);
       g.full = full;
-      setSwipe(g.row, dx, full);
+      setSwipe(g.row, d, full);
     }, { passive: false });
     const end = (ev) => {
       if (ev.touches.length) return; // fingers still down
@@ -1911,11 +1944,12 @@
       let open = false;
       if (s.full && ev.type === 'touchend') {
         swipe.open = s.row;
-        s.row.parentElement._end();
+        lastPointer = Date.now(); // a slow swipe is no key: see openMenu
+        swipedAct(s.row.parentElement).click();
       } else {
         const flick = Math.abs(s.v) > 0.45;
-        open = ev.type === 'touchend' && (flick ? s.v < 0 : s.dx < -SWIPE_W / 2);
-        if (open) setSwipe(s.row, -SWIPE_W);
+        open = ev.type === 'touchend' && (flick ? s.v > 0 : s.d > SWIPE_W / 2);
+        if (open) setSwipe(s.row, SWIPE_W);
         else closeSwipe(s.row);
         swipe.open = open ? s.row : null;
       }

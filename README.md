@@ -796,11 +796,12 @@ listed on top under *Needs you*.
 - **Attention** — this filter above the list keeps the sessions that go no
   further without you: a question or a permission, a finished turn you
   haven't read, a usage limit that won't resume by itself, a paused queue.
-- **Snooze** — the alarm clock on a row or in a chat puts a session aside
-  for 1, 2, 6 or 12 hours. The agent works on, but the session sits under
-  *Snoozed* and sends no notifications, on all your devices. When the time
-  is up it is back in its place, with a notification if it has something
-  for you; *Wake now* ends it early.
+- **Snooze** — the alarm clock on a row or in a chat, or a right swipe of
+  the row on a phone, puts a session aside for 1, 2, 6 or 12 hours. The
+  agent works on, but the session sits under *Snoozed* and sends no
+  notifications, on all your devices. When the time is up it is back in its
+  place, with a notification if it has something for you; *Wake now* (or
+  the same swipe) ends it early.
 
 *New session* (**N**, or a folder/machine's **+**) opens the starter: machine (if more than one),
 folder, checkout mode, agent (Claude Code, Codex, Gemini CLI or shell) with its model
