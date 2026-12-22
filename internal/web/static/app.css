@@ -2064,6 +2064,14 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 [data-haptic] > input { position: absolute; width: 1px; height: 1px; margin: 0; visibility: hidden; }
 :disabled > [data-haptic] { display: none; }
 
+/* iPads: no pinch zoom of the page (app.js lockZoom). Each scroll area
+   starts afresh, so every element says it; :where() keeps the rules of
+   those with their own. The haptic labels need it said again: WebKit finds
+   nothing in common between manipulation and pan-x pan-y, and a drag
+   starting on a button would not scroll. */
+.no-zoom, :where(.no-zoom) * { touch-action: pan-x pan-y; }
+.no-zoom [data-haptic] { touch-action: pan-x pan-y; }
+
 /* Pressed feedback on touch screens, in place of the grey tap box. */
 @media (pointer: coarse) {
   button, a[href]:not(.row), select { transition: scale 0.12s ease-out, opacity 0.12s ease-out, background 0.12s; }

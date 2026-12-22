@@ -138,6 +138,8 @@ component), `theme.js` (applies the theme before the first paint) and
   inputs (no iOS zoom); toasts at the top, like system banners; no page
   bounce, no text selection or link callouts on the app's chrome, hover
   styles only where there is hover.
+- iPads: no pinch zoom of the page (switching apps with four or five fingers
+  left it zoomed); an image open full size still zooms.
 - Opens like an app: the last lists and conversations show at once from
   the cache and catch up as the daemon answers; "Connecting…" only shows
   after 1.5 s without it.

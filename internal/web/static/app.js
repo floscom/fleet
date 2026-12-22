@@ -180,6 +180,7 @@
   // viewHeight is the height the on-screen keyboard leaves.
   const viewHeight = () => (window.visualViewport ? visualViewport.height : innerHeight);
   const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const IPAD = IOS && !/iPhone|iPod/.test(navigator.userAgent);
 
   // The date formats of the lists, made once: toLocaleDateString makes its
   // own at every call, which takes longer than drawing the row around it.
@@ -7427,6 +7428,7 @@
     const d = $('viewer');
     if (d.open) return;
     d.showModal();
+    lockZoom();
     d.focus(); // not its first button: the arrow keys step from anywhere
   }
 
@@ -7534,6 +7536,7 @@
       g = null;
       img.style.transition = '';
       move(0);
+      lockZoom();
     });
   }
 
@@ -12279,7 +12282,7 @@
   // fleetPane is what the page in the frame gets from this one.
   if (!PANE) {
     window.fleetPane = {
-      S, hostStates, markSeen, invalidate, go, newIn, toast, openSplit, getToken, lostAdmin, pageKey,
+      S, hostStates, markSeen, invalidate, go, newIn, toast, openSplit, getToken, lostAdmin, pageKey, lockZoom,
       speech: () => speech.hosts,
       ready: (p) => {
         split.pane = p;
@@ -12924,6 +12927,26 @@
     fit();
   }
 
+  // lockZoom takes the pinch zoom from the page on iPads (.no-zoom).
+  // Switching apps with four or five fingers starts as a pinch on the page:
+  // iPadOS takes the gesture over but leaves the zoom it made, and from then
+  // on works out a new one at every resize, also those in the background.
+  // An image open full size still zooms, and so does a zoomed page: out
+  // again. A split view zooms as one, so its page decides for both halves.
+  function lockZoom() {
+    if (!IPAD || !window.visualViewport) return;
+    if (PANE) return PANE.lockZoom();
+    const docs = [document, split.frame && split.frame.contentDocument].filter(Boolean);
+    const free = visualViewport.scale > 1.01 || docs.some((d) => d.getElementById('viewer')?.open);
+    for (const d of docs) d.documentElement.classList.toggle('no-zoom', !free);
+  }
+
+  function wireZoom() {
+    if (!IPAD || !window.visualViewport) return;
+    if (!PANE) visualViewport.addEventListener('resize', lockZoom);
+    lockZoom();
+  }
+
   // openOut opens href in a new tab. Installed on the home screen, iOS
   // would show it in a sheet over the app: Safari takes it instead. Only
   // https: iOS knows no x-safari-http, plain http stays in the sheet.
@@ -12990,6 +13013,7 @@
   wireKeys();
   wireTouch();
   wireViewport();
+  wireZoom();
   if (!PANE) {
     wireSwipe();
     wireWarm();
