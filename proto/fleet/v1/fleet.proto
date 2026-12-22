@@ -676,6 +676,11 @@ message Agent {
   // order its CLI shows their dialogs; empty if none. Only adapters whose
   // hooks can answer a permission dialog report them.
   repeated PermissionRequest permissions = 30;
+  // The user put the agent aside until then (Unix ms): the dashboard keeps
+  // it out of the way and sends no notifications about it. The agent works
+  // on meanwhile. 0 when it is not snoozed; the daemon clears it when the
+  // time is up.
+  int64 snoozed_until_ms = 31;
 }
 
 // A tool call an agent waits to be allowed to make: its CLI shows a

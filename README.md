@@ -732,8 +732,10 @@ Changes apply at once, rewrite `config.toml`, and show up in the CLI
   Content-Security-Policy is sent.
 - `--web ADDR` / `web` in `config.toml` sets the address, `off` disables
   it; a busy port just logs a warning and runs without it.
-- **Keys.** **N** starts a session, **/** searches, **Ctrl+1–9** jump to
-  the first nine sessions. In a session, **Alt+A** archives or deletes,
+- **Keys.** **Ctrl/⌘+K** searches everything (see [below](#sessions-in-the-browser)),
+  **N** starts a session, **/** searches the list, **Ctrl+1–9** jump to
+  the first nine sessions; **Ctrl/⌘+click** opens a session beside the
+  current one, with **Shift** in a new window. In a session, **Alt+A** archives or deletes,
   **Ctrl+C** (no text selected) interrupts the turn, **Esc** closes a
   dialog or goes back. Settings lists them all.
 - Installable to a phone's home screen (manifest, launch screens) and
@@ -749,6 +751,7 @@ Changes apply at once, rewrite `config.toml`, and show up in the CLI
 *Push notifications on this device* (Settings) subscribes the browser to
 Web Push: the daemon sends one when an agent needs input, is done (idle
 20s, no background runs) or fails, and tapping it opens that session.
+A [snoozed](#sessions-in-the-browser) session sends none until its time is up.
 Works in Safari (macOS 13+, iOS/iPadOS 16.4+ once added to Home Screen),
 Chrome, Edge and Firefox — no Apple developer account or relay, the daemon
 signs with its own VAPID key (`~/.fleet/push-key`) and posts straight to
@@ -773,8 +776,33 @@ never reacted to, or 4 limits within an hour.
 ### Sessions in the browser
 
 Click a session in the sidebar to open its chat; ones waiting on you are
-listed on top under *Needs you*. *New session* (**N**, Ctrl/⌘+K, or a
-folder/machine's **+**) opens the starter: machine (if more than one),
+listed on top under *Needs you*.
+
+- **Search** — **Ctrl/⌘+K**, from anywhere: every session on every machine
+  (running, snoozed or archived) by title, folder, branch, note, ticket,
+  pull request or machine, the folders to start one in, and the
+  dashboard's views. Enter opens, Ctrl/⌘+Enter opens a session beside the
+  current one, Ctrl/⌘+Shift+Enter in a new window. Before you type it
+  lists what needs your attention, then what moved last; in *New session*
+  the folders come first.
+- **Split view** — **Ctrl/⌘+click** a session (in the sidebar, or anywhere
+  it is a link) to have it on the right, beside the current one, each with
+  its own message box and panel. Drag the line between them, or
+  double-click it for halves. A click on the right one in the sidebar
+  swaps the two; × closes it. It survives a reload, and needs a window at
+  least 900 px wide.
+- **New window** — **Ctrl/⌘+Shift+click**, or *Open in a new window* in a
+  chat's … menu.
+- **Attention** — this filter above the list keeps the sessions that go no
+  further without you: a question or a permission, a finished turn you
+  haven't read, a usage limit that won't resume by itself, a paused queue.
+- **Snooze** — the alarm clock on a row or in a chat puts a session aside
+  for 1, 2, 6 or 12 hours. The agent works on, but the session sits under
+  *Snoozed* and sends no notifications, on all your devices. When the time
+  is up it is back in its place, with a notification if it has something
+  for you; *Wake now* ends it early.
+
+*New session* (**N**, or a folder/machine's **+**) opens the starter: machine (if more than one),
 folder, checkout mode, agent (Claude Code, Codex, Gemini CLI or shell) with its model
 and effort, then **Start**; *Options* folds sandbox, post-start action,
 name and branch. *New folder* in the folder picker creates and trusts a

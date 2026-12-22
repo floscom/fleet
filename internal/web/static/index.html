@@ -121,6 +121,9 @@
 
   <main class="main" id="main" tabindex="-1"></main>
 
+  <!-- The split view: a second session, this page in a frame. -->
+  <section class="split" id="split" aria-label="Split view" hidden></section>
+
   <!-- The open session's workflow, files, media and terminal. -->
   <aside class="insp" id="insp" aria-label="Session details" hidden></aside>
 </div>
@@ -129,6 +132,9 @@
 <div id="layer"></div>
 
 <dialog class="dlg" id="dlg" aria-labelledby="dlg-h"></dialog>
+
+<!-- The search (Ctrl/Cmd+K). -->
+<dialog class="pal" id="pal" aria-label="Search"></dialog>
 
 <dialog class="viewer" id="viewer" aria-label="Image" tabindex="-1">
   <img id="viewer-img" alt="">
@@ -197,6 +203,8 @@
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4M7 16.5h10"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="i-snooze" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M5 3 2 6M22 6l-3-3"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></symbol>

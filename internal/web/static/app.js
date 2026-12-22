@@ -12,9 +12,23 @@
 'use strict';
 
 (() => {
+  // PANE is set in the right half of a split view: the page in its frame
+  // (?pane) shows one session and nothing else, on the data, the socket and
+  // the polls of the page around it (see split view). null in a page of its
+  // own.
+  const PANE = (() => {
+    try {
+      return (new URLSearchParams(location.search).has('pane') && window.parent !== window && window.parent.fleetPane) || null;
+    } catch {
+      return null;
+    }
+  })();
+  // SOLO: a session's own window (openWindow), the sidebar away at first.
+  const SOLO = !PANE && new URLSearchParams(location.search).has('solo');
+
   // ---------------------------------------------------------------- state
 
-  const S = {
+  const S = PANE ? PANE.S : {
     server: null,
     devices: [],
     peers: [],
@@ -48,7 +62,8 @@
     qh: null, // the machine filter beside it: null for all, else a host id ('' is this one)
     archivedOpen: false,
     machinesOpen: load('fleet.machinesOpen', true), // the sidebar foot's machine list
-    sideOff: false, // desktops: the sidebar is hidden
+    snoozedOpen: load('fleet.snoozedOpen', false),
+    sideOff: SOLO, // desktops: the sidebar is hidden
     drawer: false, // tablets: the sidebar drawer is open
   };
 
@@ -155,7 +170,8 @@
   // field opens the on-screen keyboard.
   const touch = () => matchMedia('(pointer: coarse)').matches;
   // The layouts: phones stack the screens, tablets have a drawer.
-  const small = () => matchMedia('(max-width: 639px)').matches;
+  // Half a window is no phone, however narrow (see wideRules).
+  const small = () => !PANE && matchMedia('(max-width: 639px)').matches;
   const narrow = () => matchMedia('(max-width: 1023px)').matches;
   // Keyboard hints only where there is a keyboard.
   const keyboard = () => !touch() && !small();
@@ -164,6 +180,16 @@
   // viewHeight is the height the on-screen keyboard leaves.
   const viewHeight = () => (window.visualViewport ? visualViewport.height : innerHeight);
   const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // The date formats of the lists, made once: toLocaleDateString makes its
+  // own at every call, which takes longer than drawing the row around it.
+  const fmt = (o) => {
+    const f = new Intl.DateTimeFormat([], o);
+    return (d) => f.format(d);
+  };
+  const WEEKDAY = fmt({ weekday: 'short' });
+  const MONTH_DAY = fmt({ month: 'short', day: 'numeric' });
+  const HOUR_MIN = fmt({ hour: '2-digit', minute: '2-digit' });
 
   // rel is how long ago ms was, short: now, 4m, 3h, Tue, Oct 12.
   function rel(ms) {
@@ -175,8 +201,7 @@
     const hr = Math.round(m / 60);
     if (hr < 24) return hr + 'h';
     const d = new Date(ms);
-    if (Date.now() - ms < 6 * DAY) return d.toLocaleDateString([], { weekday: 'short' });
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    return Date.now() - ms < 6 * DAY ? WEEKDAY(d) : MONTH_DAY(d);
   }
 
   // ago is rel in words: just now, 4 min ago, 3 h ago, Tue, Oct 12.
@@ -227,8 +252,8 @@
   // clock is ms as a time of day, with the weekday when it is not today.
   function clock(ms) {
     const d = new Date(ms);
-    const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + t;
+    const t = HOUR_MIN(d);
+    return d.toDateString() === new Date().toDateString() ? t : WEEKDAY(d) + ' ' + t;
   }
 
   // upFor is a long time, roughly: 17d, 5h, 12m.
@@ -297,6 +322,9 @@
   // label is what a session is called: the conversation's title, else the
   // agent's name.
   const label = (a) => a.title || a.name || a.id;
+
+  // isSnoozed: the user put session a aside for a while (see snooze).
+  const isSnoozed = (a) => (a.snoozedUntilMs || 0) > Date.now();
 
   // agentKey identifies an agent across machines.
   const agentKey = (host, id) => (host ? host + '/' + id : id);
@@ -401,11 +429,19 @@
   let seenTimer = 0;
 
   function saveSeen() {
+    if (PANE) return;
     clearTimeout(seenTimer);
-    seenTimer = setTimeout(() => save('fleet.seen', seen), 500);
+    seenTimer = setTimeout(() => {
+      // Not over what another window has shown meanwhile.
+      try {
+        takeSeen(localStorage.getItem('fleet.seen'));
+      } catch {}
+      save('fleet.seen', seen);
+    }, 500);
   }
 
   function markSeen(host, a) {
+    if (PANE) return PANE.markSeen(host, a);
     if (!seen || !a) return;
     const k = agentKey(host, a.id);
     if (seen[k] !== a.updatedAtMs) {
@@ -414,29 +450,80 @@
     }
   }
 
+  // takeSeen takes over what another window of this browser has shown (text:
+  // its fleet.seen).
+  function takeSeen(text) {
+    let theirs = null;
+    try {
+      theirs = JSON.parse(text);
+    } catch {}
+    if (!theirs || !seen) return;
+    let news = false;
+    for (const [k, v] of Object.entries(theirs)) {
+      if (!(v > seen[k])) continue; // or one this page does not know
+      seen[k] = v;
+      news = true;
+    }
+    if (news) invalidate('agents');
+  }
+
   // meet records the agents the page has not met yet, and drops the ones
   // gone (keeping the latest 500).
   function meet() {
     const all = allAgents();
+    let news = !seen;
     if (!seen) seen = {};
     const known = new Set();
     for (const { a, host } of all) {
       const k = agentKey(host, a.id);
       known.add(k);
-      if (!(k in seen)) seen[k] = (a.createdAtMs || 0) > LOADED - 5000 ? a.createdAtMs : a.updatedAtMs || 0;
+      if (k in seen) continue;
+      seen[k] = (a.createdAtMs || 0) > LOADED - 5000 ? a.createdAtMs : a.updatedAtMs || 0;
+      news = true;
     }
     const keys = Object.keys(seen);
-    if (keys.length > 500) for (const k of keys) if (!known.has(k)) delete seen[k];
-    saveSeen();
+    if (keys.length > 500) {
+      for (const k of keys) {
+        if (known.has(k)) continue;
+        delete seen[k];
+        news = true;
+      }
+    }
+    if (news) saveSeen();
   }
 
   function isUnread(host, a) {
     if (!seen || isFinished(a) || a.state !== 'idle') return false;
     const k = agentKey(host, a.id);
-    if (U.view === 'chat' && U.key === k) return false;
+    if ((U.view === 'chat' && U.key === k) || splitShows(k)) return false;
     const s = seen[k];
     return s !== undefined && (a.updatedAtMs || 0) > s + 1500;
   }
+
+  // ----------------------------------------------------------- attention
+  //
+  // The sessions that go no further without a person: the sidebar's
+  // Attention filter, and first in the search (Ctrl/Cmd+K).
+
+  // attention says why session a of host needs a person: 'input' (a
+  // question, a permission, a dialog), 'limit' (a usage limit it will not
+  // resume from by itself), 'queue' (its queue is paused) or 'reply' (its
+  // turn ended and nobody read the answer); '' if it does not. A snoozed
+  // one does not until its time is up.
+  function attention({ a, host }) {
+    if (isFinished(a) || isSnoozed(a)) return '';
+    if (a.state === 'needs_input') return 'input';
+    if (a.usageLimit) return a.usageLimit.resumeAtMs ? '' : 'limit';
+    if (a.queuePaused && (a.queue || []).length && a.state === 'idle') return 'queue';
+    // One with a workflow in the background goes on by itself.
+    if (isUnread(host, a) && !(S.workflows.get(agentKey(host, a.id)) || []).some((r) => r.status === 'running')) return 'reply';
+    return '';
+  }
+  const ATTENTION = { input: 'Needs input', limit: 'Usage limit', queue: 'Queue paused', reply: 'New reply' };
+
+  // attnKeep is the session opened out of the Attention filter: it stays in
+  // the list while it shows, though it is read now.
+  let attnKeep = '';
 
   // ---------------------------------------------------------------- theme
 
@@ -445,7 +532,7 @@
   const theme = () => document.documentElement.dataset.theme || 'system';
 
   function setTheme(t) {
-    document.documentElement.dataset.theme = t;
+    document.documentElement.dataset.theme = t; // other windows follow (the storage event)
     try {
       localStorage.setItem('fleet.theme', t);
     } catch {}
@@ -499,16 +586,36 @@
   }
 
   function go(hash) {
+    if (PANE) {
+      if (!hash.startsWith('#/s/')) return PANE.go(hash);
+      // No entry in the page's history: back is for the page.
+      history.replaceState(null, '', location.pathname + location.search + hash);
+      return route();
+    }
     if (location.hash === hash) route();
     else location.hash = hash;
   }
 
-  const chatHash = (host, id) => '#/s/' + encodeURIComponent(agentKey(host, id));
+  const keyHash = (key) => '#/s/' + encodeURIComponent(key);
+  const chatHash = (host, id) => keyHash(agentKey(host, id));
 
   function route() {
     const r = parseRoute();
+    if (PANE && r.view !== 'chat') {
+      // A link to another view: that is for the page around this one.
+      const hash = location.hash;
+      history.replaceState(null, '', location.pathname + location.search + keyHash(U.key));
+      return PANE.go(hash);
+    }
     const changed = r.view !== U.view || r.key !== U.key;
     const wasChat = U.view === 'chat';
+    // The session on the right opened on the left: the two swap.
+    if (r.key && r.key === split.key) setSplit(wasChat && U.key !== r.key ? U.key : '');
+    if (changed) {
+      const { host, id } = splitKey(r.key);
+      const a = r.key && U.qf === 'attn' && findAgent(host, id);
+      attnKeep = a && attention({ a, host }) ? r.key : '';
+    }
     U.view = r.view;
     U.key = r.key;
     if (changed) {
@@ -516,6 +623,7 @@
       closeAt();
       U.drawer = false;
       if (wasChat && r.view !== 'chat') leaveChat();
+      if (PANE) PANE.shows(r.key);
     }
     $('app').dataset.screen = U.view === 'home' ? 'list' : 'main';
     paintThemeColor();
@@ -535,9 +643,11 @@
   // outside requestAnimationFrame, which browsers pause in background tabs:
   // exactly when the count matters.
   function updateTitle() {
+    if (PANE) return;
     let n = 0;
-    for (const { a } of allAgents()) if (a.state === 'needs_input') n++;
-    const base = S.server && S.server.name ? `fleet · ${S.server.name}` : 'fleet';
+    for (const { a } of allAgents()) if (a.state === 'needs_input' && !isSnoozed(a)) n++;
+    // A window of its own is named after its session.
+    const base = SOLO && U.view === 'chat' && chat.agent ? label(chat.agent) : S.server && S.server.name ? `fleet · ${S.server.name}` : 'fleet';
     const t = n ? `(${n}) ${base}` : base;
     if (document.title !== t) document.title = t;
     setFlagIcon(n > 0);
@@ -596,6 +706,7 @@
   // leadBtn brings the sessions back: a back button on phones, the drawer
   // on tablets, the hidden sidebar on desktops; null when it shows.
   function leadBtn() {
+    if (PANE) return null;
     if (small()) return iconBtn('chevron-left', 'Back to the sessions', () => go('#/'), { cls: 'back-btn' });
     if (narrow()) return iconBtn('panel-left', 'Show the sessions', () => toggleSide(true));
     if (U.sideOff) return iconBtn('panel-left', 'Show the sessions', () => toggleSide(true));
@@ -620,7 +731,7 @@
   // Those with a dashboard are reached through /api/hosts/<id>/, signed
   // with the fleet key; a machine without it is "not joined".
 
-  const hostStates = new Map(); // server id -> 'checking' | 'joined' | 'not_joined' | 'unreachable'
+  const hostStates = PANE ? PANE.hostStates : new Map(); // server id -> 'checking' | 'joined' | 'not_joined' | 'unreachable'
   const hostState = (id) => (id ? hostStates.get(id) || 'checking' : 'self');
   const hostUp = (st) => st === 'self' || st === 'joined';
 
@@ -632,8 +743,13 @@
   const byStar = (x, y) => (starred(y.id) ? 1 : 0) - (starred(x.id) ? 1 : 0);
 
   // pickerHosts: this daemon, then the starred fleets on the network with
-  // a dashboard, then the others.
+  // a dashboard, then the others. Every row and every search asks for them,
+  // so the list is kept until the machines or their names change; callers
+  // must not change it.
+  let hostsMemo = {};
   function pickerHosts() {
+    const m = hostsMemo;
+    if (m.list && m.server === S.server && m.peers === S.peers && m.labels === S.labels) return m.list;
     const self = S.server || {};
     const own = self.name || self.hostname || 'this machine';
     const out = [];
@@ -643,10 +759,15 @@
         out.push({ id: p.id, name: labelOf(p.id).name || own, own });
       }
     }
-    return [{ id: '', name: labelOf('').name || own, own }, ...out.sort(byStar)];
+    const list = [{ id: '', name: labelOf('').name || own, own }, ...out.sort(byStar)];
+    hostsMemo = { list, names: new Map(list.map((x) => [x.id, x.name])), server: S.server, peers: S.peers, labels: S.labels };
+    return list;
   }
 
-  const hostName = (id) => (pickerHosts().find((x) => x.id === id) || { name: 'that machine' }).name;
+  const hostName = (id) => {
+    pickerHosts();
+    return hostsMemo.names.get(id) || 'that machine';
+  };
 
   // machines lists every machine with its state: self, joined,
   // not_joined, unreachable, checking, or nodash (seen, but without a
@@ -773,11 +894,16 @@
 
   function sideTools() {
     const setQ = (v) => {
-      q.value = v;
+      if (q.value !== v) q.value = v;
       U.q = v;
       clear.hidden = !v;
-      renderSideList();
+      // Once a frame: typing goes first.
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        renderSideList();
+      });
     };
+    let frame = 0;
     const q = h('input', {
       id: 'side-q', type: 'search', placeholder: 'Search sessions', 'aria-label': 'Search sessions', autocomplete: 'off', spellcheck: 'false',
       oninput: (ev) => setQ(ev.target.value),
@@ -834,9 +960,30 @@
 
   const folderOf = (a) => a.path || a.cwd || '';
 
-  function matches({ a, host }, words) {
+  // searchText is what a search looks through of session a of host, in
+  // lower case: its title, its names, and all there is (hay). It is made
+  // once for each state of the session (a change brings a new object) and
+  // again when the machines' names or the folder groups change, so a key
+  // press only compares strings.
+  const TEXTS = new WeakMap(); // agent -> its searchText
+  function searchText({ a, host }) {
+    const had = TEXTS.get(a);
+    if (had && had.server === S.server && had.peers === S.peers && had.labels === S.labels && had.groups === S.groups) return had;
+    const folder = folderOf(a);
+    const hay = [a.title, a.name, a.id, folder, a.root, a.note, a.branch, a.git && a.git.branch, a.adapter, hostName(host), (groupOf(host, a) || {}).name,
+      a.task && [a.task.key, ...(a.task.keys || []), a.task.title], (a.pullRequests || []).map((p) => `#${p.number} ${p.title}`)];
+    const t = {
+      title: (a.title || a.name || a.id).toLowerCase(), name: (a.name || '').toLowerCase(), folder: baseName(folder).toLowerCase(),
+      hay: hay.flat(2).filter(Boolean).join('\n').toLowerCase(),
+      server: S.server, peers: S.peers, labels: S.labels, groups: S.groups,
+    };
+    TEXTS.set(a, t);
+    return t;
+  }
+
+  function matches(x, words) {
     if (!words.length) return true;
-    const hay = [a.title, a.name, a.id, folderOf(a), a.root, a.note, a.branch, a.adapter, host ? hostName(host) : '', (groupOf(host, a) || {}).name].join(' ').toLowerCase();
+    const { hay } = searchText(x);
     return words.every((w) => hay.includes(w));
   }
 
@@ -1205,20 +1352,24 @@
   }
 
   const HISTORY_MAX = 100;
+  const HISTORY_FOUND = 40; // and of those a search finds
 
   // QF are the quick filter's choices above the sessions, in their order:
-  // what each is called and the states it takes in.
+  // what each is called and the sessions it takes in.
+  const inStates = (...keys) => (x) => keys.includes(stateKey(x.a));
   const QF = [
-    { k: 'needs', label: 'Needs you', none: 'No session needs you.', is: (k) => k === 'needs_input' },
-    { k: 'working', label: 'Working', none: 'No session is working.', is: (k) => k === 'working' || k === 'starting' || k === 'running' },
-    { k: 'limit', label: 'Usage limit', none: 'No session waits out a usage limit.', is: (k) => k === 'limit' },
-    { k: 'ready', label: 'Ready', none: 'No session is ready.', is: (k) => k === 'idle' || k === 'unspecified' },
+    { k: 'attn', label: 'Attention', title: 'Attention needed: asks you something, has an answer you have not read, or is stuck', none: 'No session needs your attention.',
+      is: (x) => !!attention(x) || agentKey(x.host, x.a.id) === attnKeep },
+    { k: 'working', label: 'Working', none: 'No session is working.', is: inStates('working', 'starting', 'running') },
+    { k: 'limit', label: 'Usage limit', none: 'No session waits out a usage limit.', is: inStates('limit') },
+    { k: 'ready', label: 'Ready', none: 'No session is ready.', is: inStates('idle', 'unspecified') },
   ];
 
   // renderQuickFilter fills the bar above the sessions once more than one
-  // runs: All and each state a session is in, with how many are, and the
-  // machine chip once the fleet has more than one machine. found are the
-  // running sessions the search lets through; total counts them all.
+  // runs: All, Attention, and each state a session is in, with how many
+  // are, and the machine chip once the fleet has more than one machine.
+  // found are the running sessions the search lets through, without the
+  // snoozed ones; total counts all that run.
   function renderQuickFilter(found, total) {
     const bar = $('side-qf');
     if (!bar) return;
@@ -1235,13 +1386,13 @@
       renderSideList();
       $('side-list').scrollTop = 0;
     };
-    const chip = (k, text, n) => h('button', { type: 'button', class: 'qf-chip' + (k !== 'all' ? ' qf-' + k : ''), 'data-k': k, 'aria-pressed': String(U.qf === k), onclick: () => pick(k) },
+    const chip = (k, text, n, title) => h('button', { type: 'button', class: 'qf-chip' + (k !== 'all' ? ' qf-' + k : '') + (n ? '' : ' none'), 'data-k': k, title, 'aria-pressed': String(U.qf === k), onclick: () => pick(k) },
       text, h('span', 'qf-n', String(n)));
     const here = found.filter(onHost);
     const chips = [chip('all', 'All', here.length)];
     for (const f of QF) {
-      const n = here.filter((x) => f.is(stateKey(x.a))).length;
-      if (n || U.qf === f.k) chips.push(chip(f.k, f.label, n));
+      const n = here.filter(f.is).length;
+      if (n || U.qf === f.k || f.k === 'attn') chips.push(chip(f.k, f.label, n, f.title));
     }
     bar.hidden = false;
     fill(box, chips);
@@ -1257,8 +1408,9 @@
 
   const onHost = (x) => U.qh === null || x.host === U.qh;
   const inState = (x) => {
+    if (isSnoozed(x.a)) return false;
     const f = QF.find((q) => q.k === U.qf);
-    return !f || f.is(stateKey(x.a));
+    return !f || f.is(x);
   };
 
   // qfHosts are the machines the machine filter offers: the fleet's
@@ -1307,11 +1459,15 @@
     }
     const top = box.scrollTop;
     const words = U.q.toLowerCase().split(/\s+/).filter(Boolean);
-    const every = allAgents().filter((x) => matches(x, words));
-    const found = every.filter((x) => !isFinished(x.a));
-    renderQuickFilter(found, allAgents().filter((x) => !isFinished(x.a)).length);
+    const all = allAgents();
+    const every = all.filter((x) => matches(x, words));
+    const running = every.filter((x) => !isFinished(x.a));
+    const found = running.filter((x) => !isSnoozed(x.a));
+    renderQuickFilter(found, all.filter((x) => !isFinished(x.a)).length);
+    nextWake = Math.min(...all.map(({ a }) => (!isFinished(a) && isSnoozed(a) ? a.snoozedUntilMs : Infinity)));
     const qf = QF.find((f) => f.k === U.qf);
     const live = found.filter((x) => onHost(x) && inState(x));
+    const asleep = qf ? [] : running.filter((x) => isSnoozed(x.a) && onHost(x)).sort((x, y) => x.a.snoozedUntilMs - y.a.snoozedUntilMs);
     const done = qf ? [] : every.filter((x) => isFinished(x.a) && onHost(x)).sort((x, y) => (y.a.updatedAtMs || 0) - (x.a.updatedAtMs || 0));
     const kids = [];
 
@@ -1329,7 +1485,7 @@
     }
 
     if (!S.snapshotDone && !S.agents.size) kids.push(h('p', 'side-empty', 'Loading…'));
-    else if (!live.length && !done.length) {
+    else if (!live.length && !done.length && !asleep.length) {
       kids.push(h('p', 'side-empty', words.length ? `No session${qf ? ' under ' + qf.label : ''}${U.qh !== null ? ' on ' + hostName(U.qh) : ''} matches “${U.q}”.` : qf ? qf.none.replace(/\.$/, U.qh !== null ? ` on ${hostName(U.qh)}.` : '.') : U.qh !== null ? `No session runs on ${hostName(U.qh)}.` : admin ? 'No sessions yet. Start one with New session.' : 'No sessions yet.'));
     }
 
@@ -1374,19 +1530,33 @@
         h('div', 'grp-h', toggle, where, acts), body));
     }
 
+    if (asleep.length) {
+      const open = U.snoozedOpen || !!words.length;
+      const toggle = h('button', { type: 'button', class: 'grp-toggle', 'aria-expanded': String(open), onclick: () => {
+        U.snoozedOpen = !U.snoozedOpen;
+        save('fleet.snoozedOpen', U.snoozedOpen);
+        renderSideList();
+      } }, icon('chevron-down'), 'Snoozed', h('span', 'grp-count', String(asleep.length)));
+      kids.push(h('section', { class: 'grp snoozed', 'aria-label': 'Snoozed' },
+        h('div', 'grp-h', toggle, h('span', { class: 'grp-where', title: 'When the next one is back' }, clock(asleep[0].a.snoozedUntilMs))),
+        open ? h('ul', 'rows', asleep.map((x) => sessionRow(x, true))) : null));
+    }
+
     if (done.length) {
       const open = U.archivedOpen || !!words.length;
+      const max = words.length ? HISTORY_FOUND : HISTORY_MAX;
       const toggle = h('button', { type: 'button', class: 'grp-toggle', 'aria-expanded': String(open), onclick: () => {
         U.archivedOpen = !U.archivedOpen;
         renderSideList();
       } }, icon('chevron-down'), 'Archived', h('span', 'grp-count', String(done.length)));
       kids.push(h('section', { class: 'grp archived', 'aria-label': 'Archived' }, h('div', 'grp-h', toggle),
-        open ? [h('ul', 'rows', done.slice(0, HISTORY_MAX).map((x) => sessionRow(x, true))),
-          done.length > HISTORY_MAX ? h('p', 'more-row', `${done.length - HISTORY_MAX} older ones: search finds them`) : null] : null));
+        open ? [h('ul', 'rows', done.slice(0, max).map((x) => sessionRow(x, true))),
+          done.length > max ? h('p', 'more-row', `${done.length - max} older ones: ${words.length ? 'type on to narrow them down' : 'search finds them'}`) : null] : null));
     }
 
     fill(box, kids);
-    box.scrollTop = top;
+    if (ROWS.size > 500) for (const [k, r] of ROWS) if (!r.li.isConnected) ROWS.delete(k);
+    if (top) box.scrollTop = top; // (setting it lays the list out at once)
     $('new-btn')?.setAttribute('aria-current', U.view === 'new' || (U.view === 'home' && !small()) ? 'page' : 'false');
   }
 
@@ -1444,8 +1614,9 @@
   function subLine(a, host, tags) {
     const k = stateKey(a);
     const mark = wtMark(a);
-    const fg = groupOf(host, a);
-    const out = [hostPill(host), tags && fg ? groupTag(fg) : null, mark];
+    const fg = tags ? groupOf(host, a) : null;
+    const zz = !isFinished(a) && isSnoozed(a) ? h('span', { class: 't-snooze', title: `Snoozed until ${clock(a.snoozedUntilMs)}` }, icon('snooze'), clock(a.snoozedUntilMs)) : null;
+    const out = [zz, hostPill(host), fg ? groupTag(fg) : null, mark];
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
     if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
@@ -1490,28 +1661,48 @@
     return chips.length ? h('div', 'row-chips', chips) : null;
   }
 
-  // sessionRow is the row of session a of host; tags: with the tag of its
-  // folder group (where the list is not grouped by them).
-  function sessionRow({ a, host }, tags) {
+  // sessionRow is the row of session x; tags: with the tag of its folder
+  // group (where the list is not grouped by them). The list is drawn anew on
+  // every change of any session and every key of a search, but a row only
+  // when something it shows changed: ROWS keeps them.
+  const ROWS = new Map(); // agent key -> {li, sig}
+
+  function sessionRow(x, tags) {
+    const key = agentKey(x.host, x.a.id);
+    const sig = [x.a, tags, U.view === 'chat' && U.key === key, splitShows(key), isUnread(x.host, x.a), isSnoozed(x.a), S.workflows.get(key),
+      U.groupBy, S.server, S.peers, S.labels, S.groups, admin, new Date().getDate()];
+    const had = ROWS.get(key);
+    if (had && sig.every((v, i) => v === had.sig[i]) && !had.li.classList.contains('swiping')) {
+      const t = had.li.querySelector('.row-time');
+      t.textContent = rel(Number(t.dataset.ts));
+      return had.li;
+    }
+    const li = drawRow(x, tags);
+    ROWS.set(key, { li, sig });
+    return li;
+  }
+
+  function drawRow({ a, host }, tags) {
     const key = agentKey(host, a.id);
     const cur = U.view === 'chat' && U.key === key;
+    const beside = splitShows(key);
     const done = isFinished(a);
     const unread = isUnread(host, a);
     const k = stateKey(a);
     const row = h('a', {
-      class: 'row' + (unread ? ' unread' : '') + (done ? ' done' : ''),
-      href: chatHash(host, a.id),
+      class: 'row' + (unread ? ' unread' : '') + (done ? ' done' : '') + (beside ? ' beside' : ''),
+      href: keyHash(key),
       'aria-current': cur ? 'page' : null,
       'data-key': key,
       title: a.title ? a.name : null,
     },
     avatar(a, host),
     h('div', 'row-main',
-      h('div', 'row-top', h('span', 'row-name', label(a)), relTime(a.updatedAtMs, 'row-time')),
+      h('div', 'row-top', h('span', 'row-name', label(a)), beside ? icon('split', 'i-sm row-beside') : null, relTime(a.updatedAtMs, 'row-time')),
       h('div', 'row-sub', subLine(a, host, tags), unread ? h('span', 'unread-dot') : null),
       a.note ? h('div', 'row-note', icon('note'), h('span', null, a.note)) : null,
       rowChips(a),
-      h('span', 'sr-only', [k === 'working' ? 'working' : '', unread ? 'new reply' : ''].filter(Boolean).join(', '))));
+      h('span', 'sr-only', [k === 'working' ? 'working' : '', unread ? 'new reply' : '', beside ? 'open in the split view' : ''].filter(Boolean).join(', '))));
     const li = h('li', 'row-wrap', row);
     if (admin) {
       const act = endAction(a);
@@ -1520,6 +1711,7 @@
       li._end = () => endSwiped(host, a);
       li.append(h('div', 'row-acts',
         iconBtn('note', a.note ? 'Edit the note' : 'Add a note', (ev) => noteEditor(ev.currentTarget, host, a)),
+        done ? null : iconBtn('snooze', isSnoozed(a) ? `Snoozed until ${clock(a.snoozedUntilMs)}` : 'Snooze', (ev) => snoozeMenu(ev.currentTarget, host, a), { attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false' } }),
         iconBtn(done ? 'trash' : 'archive', `${act.label} ${label(a)}`, () => confirmEnd(host, a))));
     }
     return li;
@@ -1554,6 +1746,7 @@
   }
 
   function renderSideFoot() {
+    if (PANE) return;
     const ms = machines();
     const up = ms.filter((m) => hostUp(m.state)).length;
     const text = `Devices: ${up} of ${ms.length} machine${ms.length === 1 ? '' : 's'} online`;
@@ -1597,6 +1790,7 @@
 
   // newIn starts a new session in folder of machine host.
   function newIn(host, folder) {
+    if (PANE) return PANE.newIn(host, folder);
     launchFor(host, folder);
     go('#/new');
   }
@@ -1934,6 +2128,7 @@
   // ----------------------------------------------------------------- toasts
 
   function toast(text, kind) {
+    if (PANE) return PANE.toast(text, kind);
     const t = h('div', 'toast' + (kind && kind !== 'ok' ? ' ' + kind : ''), text);
     const box = $('toasts');
     box.append(t);
@@ -2000,8 +2195,8 @@
       'aria-label': 'Push notifications', onchange: () => toggleNotify(),
     });
     const shortcuts = [
-      ['New session', ['N']], ['Search sessions', ['/']], ['Open the 1st–9th live session', ['Ctrl', '1–9']],
-      ['Folder, in a new session', [MOD, 'K']], ['Start the session', [MOD, '↵']], ['Start it and show its terminal', [MOD, '⇧', '↵']],
+      ['Search sessions, folders and views', [MOD, 'K']], ['Search the session list', ['/']], ['New session', ['N']],
+      ['Open the 1st–9th live session', ['Ctrl', '1–9']], ['Open a session beside this one', [MOD, 'click']], ['Open it in a new window', [MOD, '⇧', 'click']], ['Start the session', [MOD, '↵']], ['Start it and show its terminal', [MOD, '⇧', '↵']],
       ['Interrupt the agent', ['Ctrl', 'C']], ['Archive the open session', [MAC ? '⌥' : 'Alt', 'A']], ['Close a menu or panel, go back', ['Esc']],
     ];
     const where = s.hostname || s.name || 'the server';
@@ -2158,7 +2353,11 @@
       const ok = await endAgent(host, a.id, a, cb ? cb.checked : undefined);
       busy = false;
       closeDialog();
-      if (ok && U.view === 'chat' && U.key === agentKey(host, a.id)) go(small() ? '#/' : '#/new');
+      if (!ok) return;
+      const key = agentKey(host, a.id);
+      if (PANE) return U.key === key && PANE.close();
+      if (split.key === key) setSplit('');
+      if (U.view === 'chat' && U.key === key) go(small() ? '#/' : '#/new');
     } }, act.label);
     openDialog({
       id: 'end',
@@ -2222,6 +2421,42 @@
       paint();
       setTimeout(() => ta.setSelectionRange(ta.value.length, ta.value.length));
     }, { label: 'Note', role: 'dialog', wide: true, focus: touch() ? null : 'textarea', alignRight: true });
+  }
+
+  // ----------------------------------------------------------------- snooze
+  //
+  // A session put aside for some hours: it works on, but leaves the list for
+  // the Snoozed group, needs no attention, and its machine sends no
+  // notifications about it. Once the time is up it is back in its place, and
+  // a notification says what it has for you. Kept by its daemon, so it holds
+  // on every device.
+
+  const SNOOZE = [[60, '1 hour'], [120, '2 hours'], [360, '6 hours'], [720, '12 hours']];
+  let nextWake = Infinity; // when the first snoozed session is due (see tick)
+
+  function snoozeMenu(anchor, host, a) {
+    if (!admin) return;
+    openMenu(anchor, (el, close) => {
+      const on = isSnoozed(a);
+      el.append(h('div', 'menu-l', on ? `Snoozed until ${clock(a.snoozedUntilMs)}` : 'Snooze for'));
+      if (on) el.append(mi({ icon: 'bell', label: 'Wake now', onSelect: () => { close(); snooze(host, a, 0); } }), h('div', 'menu-sep'), h('div', 'menu-l', 'From now, for'));
+      for (const [min, text] of SNOOZE) {
+        el.append(mi({ icon: 'snooze', label: text, right: 'until ' + clock(Date.now() + min * 60000), onSelect: () => { close(); snooze(host, a, min); } }));
+      }
+      el.append(h('p', 'menu-note', 'It works on, without notifications.'));
+    }, { label: 'Snooze', alignRight: true });
+  }
+
+  // snooze puts session a of host aside for min minutes; 0 wakes it.
+  async function snooze(host, a, min) {
+    try {
+      const r = await api('POST', agentAPI(host, a.id, 'snooze'), { minutes: min });
+      if (r && r.agent) putAgent(host, r.agent);
+      toast(min ? `Snoozed “${label(a)}” until ${clock(r.agent.snoozedUntilMs)}` : `“${label(a)}” is back`);
+    } catch (e) {
+      const old = e.status === 405 || (e.status === 404 && /^request failed/.test(e.message));
+      toast(old ? `${hostName(host)} cannot snooze sessions yet: update fleet on it first` : `Could not snooze “${label(a)}”: ${e.message}`, 'error');
+    }
   }
 
   // ------------------------------------------------------ git, pull requests
@@ -2997,11 +3232,12 @@
     (host ? `/api/hosts/${encodeURIComponent(host)}/agents/` : '/api/agents/') + encodeURIComponent(id) + '/' + rest;
   const permKey = (host, a, p) => agentKey(host, a.id) + '/' + p.id;
 
-  // permList lists the requests of every live session, the oldest first.
+  // permList lists the requests of every live session, the oldest first; a
+  // snoozed one's wait with it.
   function permList() {
     const out = [];
     for (const { a, host } of allAgents()) {
-      if (isFinished(a)) continue;
+      if (isFinished(a) || isSnoozed(a)) continue;
       for (const p of a.permissions || []) out.push({ p, a, host });
     }
     return out.sort((x, y) => (x.p.askedAtMs || 0) - (y.p.askedAtMs || 0));
@@ -3009,7 +3245,7 @@
 
   // otherWaiting lists the live sessions that wait for you without a
   // request fleet can answer.
-  const otherWaiting = () => allAgents().filter(({ a }) => !isFinished(a) && a.state === 'needs_input' && !(a.permissions || []).length);
+  const otherWaiting = () => allAgents().filter(({ a }) => !isFinished(a) && !isSnoozed(a) && a.state === 'needs_input' && !(a.permissions || []).length);
 
   // permFull is request x.p in full once fetched, else as its agent carries
   // it (and the fetch starts).
@@ -3484,7 +3720,8 @@
     clearNotices(id);
     renderInsp();
     applyPending();
-    if (keyboard() && C.comp) C.comp.ta.focus({ preventScroll: true });
+    // A pane takes the keyboard only if it has it (see openSplit).
+    if (keyboard() && C.comp && (!PANE || document.hasFocus())) C.comp.ta.focus({ preventScroll: true });
   }
 
   // applyPending opens what openChat asked for: the workflow or terminal.
@@ -3517,6 +3754,7 @@
 
   // chatAgent takes a newer state of an agent from the socket or a poll.
   function chatAgent(host, a) {
+    if (split.pane) split.pane.chatAgent(host, a);
     if (!chat.open || chat.host !== host || chat.id !== a.id) return;
     if (chat.agent && (a.updatedAtMs || 0) < (chat.agent.updatedAtMs || 0)) return;
     const was = chat.agent && chat.agent.state;
@@ -3574,7 +3812,7 @@
       const st = hostState(chat.host);
       meta.push(h('span', { class: 'dev', title: `${hostName(chat.host)}: ${MACHINE_STATE[st][1]}` }, h('span', MACHINE_STATE[st][0]), hostName(chat.host)));
     }
-    meta.push(h('span', { class: 'path hide-phone', title: a.cwd || a.path || '' }, shortPath(a.path || a.cwd || '')));
+    if (!cramped()) meta.push(h('span', { class: 'path', title: a.cwd || a.path || '' }, shortPath(a.path || a.cwd || '')));
     const wt = worktreeOf(a);
     if (wt) meta.push(h('span', { class: 'wt-chip', title: worktreeTitle(a, wt) }, icon('worktree'), wt.dir ? 'worktree' : 'worktree removed'));
     if (g || (a.pullRequests || []).length) {
@@ -3601,7 +3839,8 @@
 
     const acts = [];
     if (!small()) {
-      if (!a.note) acts.push(iconBtn('note', 'Add a note', (ev) => noteEditor(ev.currentTarget, chat.host, a)));
+      if (!a.note && !cramped()) acts.push(iconBtn('note', 'Add a note', (ev) => noteEditor(ev.currentTarget, chat.host, a)));
+      if (chatLive() && !cramped()) acts.push(iconBtn('snooze', isSnoozed(a) ? `Snoozed until ${clock(a.snoozedUntilMs)}` : 'Snooze', (ev) => snoozeMenu(ev.currentTarget, chat.host, a), { attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false' } }));
       if (chatLive()) acts.push(iconBtn('terminal', 'Terminal', () => toggleInsp('terminal'), { attrs: { 'aria-pressed': String(insp.open && insp.tab === 'terminal') } }));
     }
     const tabs = inspTabs();
@@ -3611,6 +3850,7 @@
       acts.push(panel);
     }
     acts.push(iconBtn('more', 'More actions', (ev) => moreMenu(ev.currentTarget)));
+    if (PANE) acts.push(iconBtn('x', 'Close the split view', () => PANE.close()));
 
     fill(C.head,
       leadBtn(),
@@ -3626,10 +3866,15 @@
     if (!a) return;
     const act = endAction(a);
     openMenu(anchor, (el, close) => {
-      if (small()) {
+      if (cramped()) {
         el.append(mi({ icon: 'note', label: a.note ? 'Edit the note' : 'Add a note', onSelect: () => { close(false); noteEditor(anchor, chat.host, a); } }));
-        if (chatLive()) el.append(mi({ icon: 'terminal', label: 'Terminal', onSelect: () => { close(false); openInsp('terminal'); } }));
+        if (chatLive()) {
+          el.append(mi({ icon: 'snooze', label: 'Snooze', sub: isSnoozed(a) ? `until ${clock(a.snoozedUntilMs)}` : 'out of the way for some hours', onSelect: () => { close(false); snoozeMenu(anchor, chat.host, a); } }));
+          if (small()) el.append(mi({ icon: 'terminal', label: 'Terminal', onSelect: () => { close(false); openInsp('terminal'); } }));
+        }
       }
+      if (PANE) el.append(mi({ icon: 'panel-left', label: 'Open on the left', sub: 'the left one comes here', onSelect: () => { close(false); PANE.swap(); } }));
+      if (!small()) el.append(mi({ icon: 'external', label: 'Open in a new window', kbd: keyboard() ? (MAC ? '⌘⇧ click' : 'Ctrl+Shift+click') : null, onSelect: () => { close(false); openWindow(agentKey(chat.host, a.id)); } }));
       el.append(
         mi({ icon: 'copy', label: 'Copy the attach command', sub: `fleet attach ${a.name || a.id}`, onSelect: () => { close(); copyText(`fleet attach ${a.name || a.id}`); } }),
         mi({ icon: 'folder', label: 'New session in this folder', sub: shortPath(a.path || a.cwd || ''), onSelect: () => { close(false); newIn(chat.host, a.path || a.cwd || ''); } }),
@@ -3645,6 +3890,10 @@
     if (a && a.note) {
       out.push(h('div', 'banner note', icon('note'), h('div', 'banner-text', a.note),
         h('div', 'banner-acts', h('button', { type: 'button', class: 'btn sm', onclick: (ev) => noteEditor(ev.currentTarget, chat.host, a) }, 'Edit'))));
+    }
+    if (a && !isFinished(a) && isSnoozed(a)) {
+      out.push(h('div', { class: 'banner snooze', role: 'status' }, icon('snooze'), h('div', 'banner-text', h('strong', null, `Snoozed until ${clock(a.snoozedUntilMs)}`), ' · no notifications until then'),
+        h('div', 'banner-acts', h('button', { type: 'button', class: 'btn sm', onclick: () => snooze(chat.host, a, 0) }, 'Wake now'))));
     }
     const l = a && !isFinished(a) && a.usageLimit;
     if (l) {
@@ -3863,8 +4112,8 @@
     }));
   }
 
-  // moreBtn is the "+" of a message box's toolbar on phones, where the row
-  // has no room for every button: those marked .not-phone are under it,
+  // moreBtn is the "+" of a message box's toolbar on phones (and in a
+  // narrow split, see fitBar), where the row has no room for every button: those marked .not-phone are under it,
   // as the menu items items(close) gives.
   function moreBtn(items) {
     const b = h('button', { type: 'button', class: 'cpick icon-only more-btn', 'aria-label': 'Attach and more', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('plus'));
@@ -3876,20 +4125,22 @@
   // is .tight, where the effort picker shows its bars and not its name and
   // the plan usage no window name, so the model's name gets the room. If
   // it is cut even so, the bar is .tighter too: the usage is its bar
-  // alone. What goes stays in the buttons' labels, titles and menus.
+  // alone; and .few last (half a window can be that narrow), with the "+"
+  // of phones. What goes stays in the buttons' labels, titles and menus.
   // Widths to the fraction of a pixel: the ellipsis shows for a cut that
   // scrollWidth and clientWidth round away.
   function fitBar(bar) {
-    bar.classList.remove('tight', 'tighter');
+    bar.classList.remove('tight', 'tighter', 'few');
     const text = document.createRange();
     const cut = () => [...bar.querySelectorAll('.cpick .lbl')].some((l) => {
-      if (!l.clientWidth) return false;
+      if (!l.getClientRects().length) return false; // hidden, not squeezed to nothing
       text.selectNodeContents(l);
       return text.getBoundingClientRect().width > l.getBoundingClientRect().width + 0.01;
     });
     if (!cut()) return;
     bar.classList.add('tight');
     if (cut()) bar.classList.add('tighter');
+    if (cut()) bar.classList.add('few');
   }
 
   // watchBar fits bar again, in the next frame, whenever it or one of its
@@ -4012,7 +4263,7 @@
         ta.placeholder = shell ? 'A shell takes input in its terminal'
           : askShown() ? 'Or reply in your own words instead'
             : chatDialog() ? 'Type into the dialog (Enter is not pressed)'
-              : keyboard() ? `Message ${short} · Enter sends, Shift+Enter adds a line` : 'Message ' + short;
+              : keyboard() && !cramped() ? `Message ${short} · Enter sends, Shift+Enter adds a line` : 'Message ' + short;
         attach.disabled = !live || shell || chat.sending || askShown();
         secretBtn.disabled = !live || shell || chat.sending || askShown();
         const shared = (a.secrets || []).length;
@@ -4841,7 +5092,7 @@
   // daemon has a speech service ([speech] in its config.toml), this one
   // first; each machine's session check tells whether it has one.
 
-  const speech = { hosts: new Map(), rec: null }; // hosts: server id ('' here) -> has a service
+  const speech = { hosts: PANE ? PANE.speech() : new Map(), rec: null }; // hosts: server id ('' here) -> has a service
   const SPEECH_MAX_MS = 10 * 60 * 1000; // a recording ends itself after 10 minutes
   // Asked for in this order: Chrome and Firefox record WebM, Safari MP4.
   const SPEECH_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
@@ -4884,6 +5135,7 @@
   }
 
   function paintMics() {
+    if (split.pane) split.pane.mics();
     if (C.comp) syncMic(C.comp.mic);
     syncMic(N.mic);
   }
@@ -6810,12 +7062,25 @@
   };
 
   // wfLoop follows the session's runs while it shows; a finished session's
-  // runs no longer change.
+  // runs no longer change. Only while one goes does a request wait for the
+  // news: a browser has six connections to a server, and two sessions side
+  // by side need them. Else it looks once pollWorkflows sees one start, and
+  // now and then.
+  const WF_LOOK_S = 30;
+  const wfGoing = () => wf.runs.some((r) => r.status === 'running');
+
   async function wfLoop(seq) {
     let failures = 0;
     while (chat.open && seq === chat.seq) {
       const q = new URLSearchParams();
-      if (wf.loaded) {
+      if (wf.loaded && !wfGoing()) {
+        const key = agentKey(chat.host, chat.id);
+        for (let s = 0; s < WF_LOOK_S && seq === chat.seq; s++) {
+          await sleep(1000);
+          if ((S.workflows.get(key) || []).some((r) => r.status === 'running')) break;
+        }
+        if (seq !== chat.seq) return;
+      } else if (wf.loaded) {
         q.set('wait', '1');
         q.set('v', wf.v);
       }
@@ -8386,11 +8651,14 @@
     const words = q.split(/\s+/);
     const last = words[words.length - 1];
     const found = new Map();
+    const named = new Map(launchRoots().map((r) => [r.path, r.name]));
     const addRow = (path, git, rank) => {
-      if (found.has(path) || !placeOf(path)) return;
+      if (found.has(path)) return;
+      // The words first: most folders have them not, and the rest costs more.
+      const name = (named.get(path) || baseName(path) || '/').toLowerCase();
+      const text = name + ' ' + shortPath(path).toLowerCase();
+      if (!words.every((w) => text.includes(w)) || !placeOf(path)) return;
       const row = folderRow(path, git);
-      const name = row.name.toLowerCase();
-      if (!words.every((w) => (name + ' ' + row.where.toLowerCase()).includes(w))) return;
       const score = name === last ? 0 : name.startsWith(last) ? 1 : name.includes(last) ? 2 : 3;
       found.set(path, { row, score, rank, depth: path.split('/').length });
     };
@@ -9105,8 +9373,8 @@
   }
 
   // wireLaunch: anywhere in the new-session view, Ctrl/Cmd+Enter starts the
-  // session (with Shift it shows the terminal too), Ctrl/Cmd+K opens the
-  // folders, Alt+1–9 chooses the agent CLI.
+  // session (with Shift it shows the terminal too), Alt+1–9 chooses the
+  // agent CLI. Ctrl/Cmd+K is the search (openPal), folders first here.
   function wireLaunch() {
     document.addEventListener('keydown', (ev) => {
       if (ev.isComposing || ev.defaultPrevented || !admin || !N.root || !N.root.isConnected) return;
@@ -9115,9 +9383,6 @@
         ev.preventDefault();
         launch.then = ev.shiftKey ? 'screen' : '';
         startSession();
-      } else if (ev.code === 'KeyK' && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey) {
-        ev.preventDefault();
-        if (!(MENU && MENU.o.label === 'Folder')) folderPicker($('ns-folder'));
       } else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^Digit[1-9]$/.test(ev.code)) {
         const root = launchRoot();
         const ok = (launch.adapters || []).filter((a) => a.available && (!root || !root.adapters.length || root.adapters.includes(a.id)));
@@ -10793,7 +11058,7 @@
 
   function scheduleRemote(delay) {
     clearTimeout(remoteTimer);
-    if (admin) remoteTimer = setTimeout(pollRemote, delay);
+    if (admin && !PANE) remoteTimer = setTimeout(pollRemote, delay);
   }
 
   async function pollRemote() {
@@ -10840,7 +11105,7 @@
       if (!old || !same(old, a)) {
         changed = true;
         chatAgent(host, a);
-      }
+      } else next.set(a.id, old); // as it was: what is kept about it holds (searchText)
     }
     return changed;
   }
@@ -10851,7 +11116,7 @@
 
   function scheduleWorkflows(delay) {
     clearTimeout(wfTimer);
-    if (admin) wfTimer = setTimeout(pollWorkflows, delay);
+    if (admin && !PANE) wfTimer = setTimeout(pollWorkflows, delay);
   }
 
   // pollWorkflows asks this fleet and every joined one for the runs going
@@ -10902,7 +11167,7 @@
 
   function scheduleUsage(delay) {
     clearTimeout(usageTimer);
-    if (admin) usageTimer = setTimeout(pollUsage, delay);
+    if (admin && !PANE) usageTimer = setTimeout(pollUsage, delay);
   }
 
   async function pollUsage() {
@@ -10934,6 +11199,7 @@
     if (U.view === 'devices') renderDevices();
     if (chat.open && C.comp) C.comp.update();
     repaintUsage();
+    if (split.pane) split.pane.usage();
     scheduleUsage(USAGE_POLL_MS);
   }
 
@@ -10989,6 +11255,7 @@
   };
 
   function invalidate(...parts) {
+    if (PANE) return PANE.invalidate(...parts);
     updateTitle();
     snapshotSoon();
     for (const p of parts) dirty.add(p);
@@ -11235,6 +11502,7 @@
   let linkToken = false; // a token just came from a link; the next hello checks it
 
   function getToken() {
+    if (PANE) return PANE.getToken();
     try {
       return localStorage.getItem(TOKEN_KEY) || memToken;
     } catch {
@@ -11356,6 +11624,7 @@
     scheduleWorkflows(0);
     scheduleUsage(0);
     if (on) checkHosts();
+    syncSplit();
     renderSideList();
     renderMain();
     repaintSettings();
@@ -11363,6 +11632,7 @@
 
   // lostAdmin handles a rejected token (rotated, or from another server).
   function lostAdmin() {
+    if (PANE) return PANE.lostAdmin();
     const had = admin;
     setToken('');
     setAdmin(false);
@@ -11577,7 +11847,7 @@
   function saveSnapshot() {
     clearTimeout(snapTimer);
     snapTimer = 0;
-    if (!S.snapshotDone) return;
+    if (!S.snapshotDone || PANE) return;
     const remote = {};
     for (const [host, r] of S.remote) remote[host] = [...r.agents.values()];
     save(SNAP_KEY, { v: SNAP_V, server: S.server, devices: S.devices, peers: S.peers, roots: S.roots, workDir: S.workDir, labels: S.labels, groups: S.groups, agents: [...S.agents.values()], remote });
@@ -11784,18 +12054,578 @@
     navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => {});
   }
 
+  // ------------------------------------------------------------- split view
+  //
+  // Two sessions side by side: Ctrl/Cmd+click on a session (anywhere it is a
+  // link) opens it on the right, beside whatever the page shows; with Shift
+  // it opens in a window of its own. The right half is this same page in a
+  // frame (?pane): a chat has one of everything (its feed, its message box,
+  // its panel), and a frame gives it a second of each. It has no socket and
+  // no polls: it shares this page's data through window.fleetPane, and what
+  // is not about its session (the search, other views, toasts) happens here.
+  // The split is kept for the tab, so a reload shows it again.
+
+  const SPLIT_AT = 900; // px: a narrower window has no room for two
+  const SPLIT_MIN = 360; // px of each side
+  const SPLIT_KEY = 'fleet.split';
+  const split = {
+    key: '', // agent key of the session on the right, '' without a split
+    left: load('fleet.splitLeft', 50), // % of the room that the left side has
+    frame: null,
+    pane: null, // the page in the frame: {key, open, focus, chatAgent, usage}
+    focus: false, // the user just opened it: it takes the keyboard
+  };
+  const splitOn = () => !PANE && !!split.key && admin && innerWidth >= SPLIT_AT;
+  // splitShows: session key shows on the right, so it counts as looked at.
+  const splitShows = (key) => split.key === key && splitOn();
+  // cramped: the chat has half a window at most, or a phone.
+  const cramped = () => small() || !!PANE || splitOn();
+
+  function setSplit(key) {
+    if (PANE || split.key === key) return;
+    split.key = key;
+    try {
+      if (key) sessionStorage.setItem(SPLIT_KEY, key);
+      else sessionStorage.removeItem(SPLIT_KEY);
+    } catch {
+      // storage blocked: a reload forgets the split
+    }
+    syncSplit();
+  }
+
+  // openSplit shows session key on the right.
+  function openSplit(key) {
+    if (PANE) return PANE.openSplit(key);
+    if (!admin) return;
+    if (innerWidth < SPLIT_AT) return openWindow(key);
+    if (U.view === 'chat' && U.key === key) {
+      toast('That session is open on the left already');
+      return;
+    }
+    split.focus = true; // once the frame is ready
+    setSplit(key);
+    if (split.pane) {
+      split.focus = false;
+      split.pane.focus();
+    }
+    renderSideList();
+  }
+
+  // openWindow shows session key in a window of its own. noopener: the
+  // window stands on its own, and starts without this tab's split.
+  function openWindow(key) {
+    const w = Math.min(1040, (screen.availWidth || 1040) - 60);
+    const ht = Math.min(920, (screen.availHeight || 920) - 60);
+    window.open('/?solo' + keyHash(key), '_blank', `popup,noopener,width=${w},height=${ht}`);
+  }
+
+  // closeSplit ends the split; the left side takes the keyboard back.
+  function closeSplit() {
+    setSplit('');
+    renderSideList();
+    if (U.view === 'chat' && keyboard() && C.comp) C.comp.ta.focus({ preventScroll: true });
+  }
+
+  // syncSplit lays the page out for the split, and makes, moves on or
+  // removes its frame. In a window too narrow for it the frame is hidden,
+  // not removed: it may hold a message being written.
+  function syncSplit() {
+    if (PANE) return;
+    const on = splitOn();
+    const box = $('split');
+    const was = !box.hidden;
+    $('app').classList.toggle('split-on', on);
+    box.hidden = !on;
+    if (!split.key || !admin) {
+      if (split.frame) split.frame.remove();
+      split.frame = split.pane = null;
+    } else if (!split.frame) {
+      if (!on) return;
+      split.frame = h('iframe', { class: 'split-frame', title: 'The session on the right', src: '/?pane' + keyHash(split.key) });
+      fill(box, splitBar(), split.frame);
+    } else if (split.pane && split.pane.key() !== split.key) split.pane.open(split.key);
+    sizeSplit();
+    if (was === on) return;
+    renderSideList();
+    if (chat.open) {
+      renderChatHead();
+      renderInsp();
+      if (C.comp) C.comp.update();
+    }
+  }
+
+  function sizeSplit() {
+    const app = $('app');
+    app.style.setProperty('--split-l', split.left + 'fr');
+    app.style.setProperty('--split-r', 100 - split.left + 'fr');
+    const bar = $('split').querySelector('.split-bar');
+    if (bar) bar.setAttribute('aria-valuenow', String(Math.round(split.left)));
+  }
+
+  // splitBar is the line between the two: dragged, or moved with the arrow
+  // keys; a double click makes them even.
+  function splitBar() {
+    const room = () => {
+      const l = $('main').getBoundingClientRect();
+      return { x: l.left, w: $('split').getBoundingClientRect().right - l.left };
+    };
+    const move = (px, w) => {
+      const min = Math.min(50, (100 * SPLIT_MIN) / w);
+      split.left = Math.round(10 * Math.max(min, Math.min(100 - min, (100 * px) / w))) / 10;
+      sizeSplit();
+    };
+    const keep = () => save('fleet.splitLeft', split.left);
+    const bar = h('div', {
+      class: 'split-bar', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': 'Width of the two sessions', title: 'Drag to resize, double-click for halves',
+      'aria-valuemin': '0', 'aria-valuemax': '100',
+      onpointerdown: (ev) => {
+        if (ev.button) return;
+        ev.preventDefault();
+        bar.setPointerCapture(ev.pointerId);
+        // The frame would take the pointer from the drag.
+        $('app').classList.add('split-drag');
+      },
+      onpointermove: (ev) => {
+        if (!bar.hasPointerCapture(ev.pointerId)) return;
+        const { x, w } = room();
+        move(ev.clientX - x, w);
+      },
+      onlostpointercapture: () => {
+        $('app').classList.remove('split-drag');
+        keep();
+      },
+      ondblclick: () => {
+        split.left = 50;
+        sizeSplit();
+        keep();
+      },
+      onkeydown: (ev) => {
+        const d = { ArrowLeft: -2, ArrowRight: 2 }[ev.key];
+        if (!d) return;
+        ev.preventDefault();
+        const { w } = room();
+        move(((split.left + d) * w) / 100, w);
+        keep();
+      },
+    });
+    return bar;
+  }
+
+  // modKey: the key that means "open elsewhere" and the like is held.
+  const modKey = (ev) => (MAC ? ev.metaKey : ev.ctrlKey);
+
+  // wireSplit takes the clicks on links to sessions that ask for a split or
+  // a window, and in a pane the plain ones too: they move it on without an
+  // entry in the page's history.
+  function wireSplit() {
+    document.addEventListener('click', (ev) => {
+      if (ev.defaultPrevented || ev.button || ev.altKey) return;
+      const link = ev.target.closest && ev.target.closest('a[href^="#/s/"]');
+      if (!link || (!modKey(ev) && !PANE)) return;
+      let key = '';
+      try {
+        key = decodeURIComponent(link.getAttribute('href').slice(4));
+      } catch {}
+      if (!key || !admin) return;
+      ev.preventDefault();
+      if (!modKey(ev)) go(keyHash(key));
+      else if (ev.shiftKey) openWindow(key);
+      else openSplit(key);
+    });
+    // Shift+click would select the text up to it, too.
+    document.addEventListener('mousedown', (ev) => {
+      if (modKey(ev) && ev.shiftKey && ev.target.closest && ev.target.closest('a[href^="#/s/"]')) ev.preventDefault();
+    });
+    if (PANE || SOLO) return;
+    try {
+      split.key = sessionStorage.getItem(SPLIT_KEY) || '';
+    } catch {}
+  }
+
+  // fleetPane is what the page in the frame gets from this one.
+  if (!PANE) {
+    window.fleetPane = {
+      S, hostStates, markSeen, invalidate, go, newIn, toast, openSplit, getToken, lostAdmin, pageKey,
+      speech: () => speech.hosts,
+      ready: (p) => {
+        split.pane = p;
+        if (p.key() !== split.key) p.open(split.key);
+        if (split.focus) p.focus();
+        split.focus = false;
+      },
+      // The pane moved on to session key by a link in it.
+      shows: (key) => {
+        if (!key || key === split.key) return;
+        if (U.view === 'chat' && U.key === key) return closeSplit();
+        split.key = key;
+        try {
+          sessionStorage.setItem(SPLIT_KEY, key);
+        } catch {}
+        renderSideList();
+      },
+      close: closeSplit,
+      // The session on the right goes to the left, the left one to the right.
+      swap: () => split.key && go(keyHash(split.key)),
+    };
+  }
+
+  // bootPane starts the page in the frame.
+  function bootPane() {
+    document.documentElement.classList.add('pane');
+    wideRules();
+    admin = true;
+    route();
+    PANE.ready({
+      key: () => U.key,
+      open: (key) => go(keyHash(key)),
+      focus: () => {
+        window.focus();
+        if (C.comp) C.comp.ta.focus({ preventScroll: true });
+        else $('main').focus({ preventScroll: true });
+      },
+      chatAgent,
+      usage: () => {
+        if (chat.open && C.comp) C.comp.update();
+        repaintUsage();
+      },
+      mics: paintMics,
+    });
+  }
+
+  // wideRules drops the stylesheet's phone layout: a pane may be as narrow
+  // as a phone, but it is a part of a desktop's window.
+  function wideRules() {
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue; // a browser extension's
+      }
+      for (const r of rules) {
+        if (!(r instanceof CSSMediaRule)) continue;
+        const m = r.media.mediaText;
+        if (m.includes('max-width: 639px')) r.media.mediaText = 'not all';
+        else if (m.includes('min-width: 640px')) r.media.mediaText = m.replace('min-width: 640px', 'min-width: 1px');
+      }
+    }
+  }
+
+  // -------------------------------------------------------------- the search
+  //
+  // Ctrl/Cmd+K, in every view: sessions of all machines (running, snoozed
+  // and archived), folders to start one in, and the other views, by any of
+  // the words that describe them (searchText). Enter opens, Ctrl/Cmd+Enter
+  // opens a session on the right, with Shift in a window. Without a search
+  // it lists what needs you, then what moved last. In the New session view
+  // the folders come first: choosing one is what it is for there.
+
+  const PAL_SESSIONS = 30; // sessions listed at most
+  const PAL_FOLDERS = 8;
+  const pal = { q: '', items: [], sel: 0, folders: null, input: null, list: null };
+
+  const palOpen = () => $('pal').open;
+  const inNew = () => U.view === 'new' || (U.view === 'home' && !small());
+
+  // palActions are the views and what else is not a session or a folder.
+  function palActions() {
+    const out = [
+      { icon: 'plus', label: 'New session', kbd: 'N', words: 'start run agent', run: () => go('#/new') },
+      { icon: 'pr', label: 'Pull requests', words: 'prs merge github', run: () => go('#/prs') },
+      { icon: 'shield', label: 'Permissions', words: 'allow deny requests', run: () => go('#/permissions') },
+      { icon: 'server', label: 'Devices', words: 'machines folders roots', run: () => go('#/devices') },
+      { icon: 'users', label: 'Teams', words: 'skills share', run: () => go('#/teams') },
+      { icon: 'settings', label: 'Settings', words: 'theme notifications shortcuts sign out', run: openSettings },
+    ];
+    if (inNew()) out.shift();
+    return out.map((x) => ({ ...x, kind: 'act', id: 'act ' + x.label, text: x.label.toLowerCase(), hay: (x.label + ' ' + x.words).toLowerCase() }));
+  }
+
+  // palFolders lists the folders a session can start in: those of past
+  // sessions, the latest first, then every machine's roots; in the New
+  // session view also the folders its picker has listed.
+  function palFolders() {
+    const out = new Map();
+    const rootsOf = (host) => (host ? S.peerRoots.get(host) : S.roots);
+    const named = new Map();
+    for (const host of ['', ...S.peerRoots.keys()]) for (const r of rootsOf(host) || []) named.set(host + ' ' + r.path, r.name);
+    const put = (host, path, at) => {
+      const id = host + ' ' + path;
+      const had = out.get(id);
+      if (had) {
+        had.at = Math.max(had.at, at);
+        return;
+      }
+      const name = named.get(id) || baseName(path) || '/';
+      out.set(id, { kind: 'folder', id: 'dir ' + id, host, path, at, name, text: name.toLowerCase(), hay: [name, shortPath(path), hostName(host)].join('\n').toLowerCase() });
+    };
+    for (const { a, host } of allAgents()) {
+      if (!a.path || a.isolation === 'clone') continue; // a clone runs outside the roots
+      if (out.has(host + ' ' + a.path)) {
+        put(host, a.path, a.createdAtMs || 0);
+        continue;
+      }
+      const roots = rootsOf(host);
+      if (!roots || roots.some((r) => within(a.path, r.path))) put(host, a.path, a.createdAtMs || 0);
+    }
+    for (const host of ['', ...S.peerRoots.keys()]) for (const r of rootsOf(host) || []) put(host, r.path, 0);
+    if (inNew()) for (const d of launch.dirs.values()) for (const e of d.entries || []) put(launch.host, joinPath(d.path, e.name), 0);
+    return [...out.values()].sort((x, y) => y.at - x.at);
+  }
+
+  // palScore says how well text (what it is called) and hay (all there is
+  // about it) fit the words: the lower the better, -1 not at all. A name
+  // that starts with a word beats one with a word that does, then one that
+  // has it inside, then a match elsewhere.
+  function palScore(text, hay, words) {
+    let s = 0;
+    for (const w of words) {
+      if (!hay.includes(w)) return -1;
+      s += text.startsWith(w) ? 0 : (' ' + text).includes(' ' + w) ? 1 : text.includes(w) ? 2 : 4;
+    }
+    return s / words.length;
+  }
+
+  // palFind is what the search lists for q: sections of items, each with
+  // the score of its best one.
+  function palFind(q) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const recent = (x, y) => (y.a.updatedAtMs || 0) - (x.a.updatedAtMs || 0);
+    const ses = ({ a, host }) => ({ kind: 'session', id: agentKey(host, a.id), a, host });
+    const out = [];
+    const sec = (title, items, best) => items.length && out.push({ title, items, best });
+    if (!pal.folders) pal.folders = palFolders();
+    const start = inNew();
+    const picker = { kind: 'act', id: 'act picker', icon: 'folder', label: 'Browse, make or clone a folder…', run: () => folderPicker($('ns-folder')) };
+    if (!words.length) {
+      const live = allAgents().filter((x) => !isFinished(x.a) && !isSnoozed(x.a) && !(U.view === 'chat' && U.key === agentKey(x.host, x.a.id)));
+      const attn = live.filter(attention).sort(recent);
+      if (start) sec('Start in', [...pal.folders.filter((f) => f.at).slice(0, 5), picker], 0);
+      sec('Attention needed', attn.slice(0, PAL_SESSIONS).map(ses), 0);
+      sec('Recent', live.filter((x) => !attn.includes(x)).sort(recent).slice(0, 12).map(ses), 0);
+      sec('Go to', palActions(), 0);
+      return out;
+    }
+    const hits = [];
+    for (const x of allAgents()) {
+      const t = searchText(x);
+      let s = palScore(t.title, t.hay, words);
+      if (s < 0) continue;
+      // Between equals the running ones, then the latest.
+      if (isFinished(x.a)) s += 1.5;
+      hits.push({ a: x.a, host: x.host, s });
+    }
+    hits.sort((x, y) => x.s - y.s || recent(x, y));
+    const near = (list) => {
+      const l = [];
+      for (const f of list) {
+        const s = palScore(f.text, f.hay, words);
+        if (s >= 0) l.push({ f, s: f.text === words.join(' ') ? -1 : s });
+      }
+      return l.sort((x, y) => x.s - y.s || (y.f.at || 0) - (x.f.at || 0) || (x.f.path || '').length - (y.f.path || '').length);
+    };
+    const dirs = near(pal.folders);
+    const acts = near(palActions());
+    const more = hits.length - PAL_SESSIONS;
+    if (hits.length) sec(more > 0 ? `Sessions · ${more} more, type on to narrow them down` : 'Sessions', hits.slice(0, PAL_SESSIONS).map(ses), hits[0].s);
+    const folders = dirs.slice(0, PAL_FOLDERS).map((x) => x.f);
+    if (start) folders.push(picker);
+    if (dirs.length || start) sec('Start a session in', folders, !dirs.length ? 99 : start ? -2 : dirs[0].s + 0.5);
+    if (acts.length) sec('Go to', acts.map((x) => x.f), acts[0].s + 0.25);
+    return out.sort((x, y) => x.best - y.best);
+  }
+
+  // palRow draws item i.
+  function palRow(it, i) {
+    let lead = null;
+    let main = null;
+    let end = null;
+    if (it.kind === 'session') {
+      const { a, host } = it;
+      const why = attention(it);
+      const k = stateKey(a);
+      const state = isFinished(a) ? ['archived', ''] : isSnoozed(a) ? [`snoozed until ${clock(a.snoozedUntilMs)}`, '']
+        : why ? [ATTENTION[why], why === 'input' ? 't-needs_input' : why === 'limit' || why === 'queue' ? 't-limit' : 't-reply']
+          : k === 'working' || k === 'starting' ? [KEY_LABEL[k], 't-working'] : null;
+      lead = avatar(a, host);
+      main = [h('span', 'pal-name', label(a)),
+        h('span', 'pal-sub', state ? h('span', state[1], state[0]) : null, h('span', null, baseName(folderOf(a))), pickerHosts().length > 1 ? h('span', null, hostName(host)) : null)];
+      end = relTime(a.updatedAtMs, 'right');
+    } else if (it.kind === 'folder') {
+      lead = h('span', 'pal-ic', icon('folder'));
+      main = [h('span', 'pal-name', it.name),
+        h('span', 'pal-sub', h('span', 'mono', shortPath(it.path)), pickerHosts().length > 1 ? h('span', null, hostName(it.host)) : null)];
+    } else {
+      lead = h('span', 'pal-ic', icon(it.icon));
+      main = [h('span', 'pal-name', it.label)];
+      if (it.kbd && keyboard()) end = h('kbd', null, it.kbd);
+    }
+    return h('div', {
+      class: 'pal-row' + (it.kind === 'session' && isFinished(it.a) ? ' done' : ''), role: 'option', id: 'pal-' + i, 'data-i': i, 'aria-selected': 'false',
+    }, lead, h('span', 'pal-main', main), end);
+  }
+
+  function paintPal() {
+    const secs = palFind(pal.q);
+    pal.items = secs.flatMap((s) => s.items);
+    pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
+    let i = 0;
+    fill(pal.list, secs.length ? secs.map((s) => h('div', { role: 'group', 'aria-label': s.title }, h('div', { class: 'pal-l', 'aria-hidden': 'true' }, s.title), s.items.map((it) => palRow(it, i++))))
+      : h('p', 'pal-none', `Nothing matches “${pal.q.trim()}”.`));
+    palSelect(pal.sel, true);
+  }
+
+  function palSelect(i, scroll) {
+    pal.list.querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false');
+    pal.sel = i;
+    const row = $('pal-' + i);
+    if (!row) return pal.input.removeAttribute('aria-activedescendant');
+    row.setAttribute('aria-selected', 'true');
+    pal.input.setAttribute('aria-activedescendant', row.id);
+    $('pal').classList.toggle('on-session', pal.items[i].kind === 'session');
+    if (!scroll) return;
+    if (i === 0) pal.list.scrollTop = 0;
+    else row.scrollIntoView({ block: 'nearest' });
+  }
+
+  // palPick opens item it: how is '' (here), 'split' or 'window'.
+  function palPick(it, how) {
+    if (!it) return;
+    closePal();
+    if (it.kind === 'folder') newIn(it.host, it.path);
+    else if (it.kind === 'act') it.run();
+    else if (how === 'split') openSplit(it.id);
+    else if (how === 'window') openWindow(it.id);
+    else openChat(it.host, it.a.id, it.a);
+  }
+
+  const palHow = (ev) => (!modKey(ev) ? '' : ev.shiftKey ? 'window' : 'split');
+
+  function openPal() {
+    if (!admin) return;
+    closeMenu(false);
+    Object.assign(pal, { q: '', sel: 0, folders: null });
+    pal.input.value = '';
+    // The other machines' folders, asked for once a page.
+    for (const x of pickerHosts()) {
+      if (!x.id || hostStates.get(x.id) !== 'joined' || S.peerRoots.has(x.id)) continue;
+      loadPeerRoots(x.id).then(() => {
+        if (!palOpen()) return;
+        pal.folders = null;
+        paintPal();
+      });
+    }
+    $('pal').showModal();
+    pal.input.focus();
+    paintPal();
+  }
+
+  function closePal() {
+    $('pal').close();
+  }
+
+  function wirePal() {
+    const dlg = $('pal');
+    pal.input = h('input', {
+      type: 'text', placeholder: 'Search sessions, folders and views', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+      role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'pal-list', 'aria-autocomplete': 'list', 'aria-label': 'Search sessions, folders and views',
+    });
+    pal.list = h('div', { id: 'pal-list', class: 'pal-list', role: 'listbox', 'aria-label': 'Results' });
+    const key = (text, ...ks) => h('span', null, ks.map((k) => h('kbd', null, k)), text);
+    fill(dlg, h('div', 'pal-q', icon('search'), pal.input), pal.list,
+      h('div', { class: 'pal-foot', 'aria-hidden': 'true' }, key('open', '↵'), h('span', 'of-session', key('split view', MOD, '↵'), key('new window', MOD, '⇧', '↵')), key('close', 'Esc')));
+    let frame = 0;
+    pal.input.addEventListener('input', () => {
+      pal.q = pal.input.value;
+      pal.sel = 0;
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        paintPal();
+      });
+    });
+    dlg.addEventListener('keydown', (ev) => {
+      if (ev.isComposing) return;
+      const n = pal.items.length;
+      const to = { ArrowDown: pal.sel + 1, ArrowUp: pal.sel - 1, PageDown: Math.min(n - 1, pal.sel + 8), PageUp: Math.max(0, pal.sel - 8) }[ev.key];
+      if (to !== undefined && n) {
+        ev.preventDefault();
+        palSelect((to + n) % n, true);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        // Typed and entered within one frame: what is listed is older.
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+          paintPal();
+        }
+        palPick(pal.items[pal.sel], palHow(ev));
+      } else if (ev.key.toLowerCase() === 'k' && modKey(ev) && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        closePal();
+      }
+    });
+    const rowOf = (ev) => {
+      const row = ev.target.closest('.pal-row');
+      return row ? Number(row.dataset.i) : -1;
+    };
+    // Moved, not merely under the pointer as the list changes.
+    pal.list.addEventListener('pointermove', (ev) => {
+      const i = rowOf(ev);
+      if (i >= 0 && i !== pal.sel) palSelect(i);
+    });
+    pal.list.addEventListener('click', (ev) => {
+      const i = rowOf(ev);
+      if (i >= 0) palPick(pal.items[i], palHow(ev));
+    });
+    wireBackdrop(dlg, closePal, () => true);
+  }
+
   // ------------------------------------------------------------------- keys
   //
-  // N starts a session and / searches, outside text fields. Ctrl+1–9 opens
-  // the live sessions in the list's order, also from the message box. In a
-  // session Alt+A asks to archive it, Ctrl+C (with nothing selected)
-  // interrupts the agent's turn as in its terminal. Esc goes back in the
-  // panel or closes it, closes the drawer, and on phones goes back.
+  // N starts a session and / searches the list, outside text fields.
+  // Ctrl/Cmd+K searches everything, and Ctrl+1–9 opens the live sessions in
+  // the list's order, also from the message box. In a session Alt+A asks to
+  // archive it, Ctrl+C (with nothing selected) interrupts the agent's turn
+  // as in its terminal. Esc goes back in the panel or closes it, closes the
+  // drawer, and on phones goes back.
+
+  // pageKey takes the keys that are the whole page's, not a session's: a
+  // pane hands them to the page around it. It reports whether ev was one.
+  function pageKey(ev) {
+    if (!admin) return false;
+    const typing = ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable]');
+    if (ev.key.toLowerCase() === 'k' && modKey(ev) && !ev.altKey && !ev.shiftKey) {
+      ev.preventDefault();
+      openPal();
+      return true;
+    }
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && /^[1-9]$/.test(ev.key)) {
+      const row = document.querySelectorAll('#side-list .grp:not(.archived, .snoozed) .row')[Number(ev.key) - 1];
+      if (!row) return false;
+      ev.preventDefault();
+      if (U.key !== row.dataset.key || U.view !== 'chat') go(keyHash(row.dataset.key));
+      return true;
+    }
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+    if (ev.key === 'n' || ev.key === 'N') {
+      ev.preventDefault();
+      go('#/new');
+      return true;
+    }
+    if (ev.key !== '/') return false;
+    ev.preventDefault();
+    if (small() && U.view !== 'home') go('#/');
+    else if (narrow()) toggleSide(true);
+    else if (U.sideOff) toggleSide(true);
+    setTimeout(() => $('side-q').focus(), small() ? 300 : 0);
+    return true;
+  }
 
   function wireKeys() {
     document.addEventListener('keydown', (ev) => {
-      if (ev.defaultPrevented || ev.isComposing) return;
-      if (document.querySelector('dialog[open]') || MENU) return;
+      if (ev.defaultPrevented || ev.isComposing || document.querySelector('dialog[open]')) return;
+      // The search opens over a menu; the other keys are the menu's.
+      if (MENU && !(ev.key.toLowerCase() === 'k' && modKey(ev))) return;
       const t = ev.target;
       const typing = t.closest && t.closest('input, textarea, select, [contenteditable]');
       if (ev.key === 'Escape') {
@@ -11814,14 +12644,7 @@
         if (small() && U.view !== 'home' && !typing) go('#/');
         return;
       }
-      if (!admin) return;
-      if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && /^[1-9]$/.test(ev.key)) {
-        const row = document.querySelectorAll('#side-list .grp:not(.archived) .row')[Number(ev.key) - 1];
-        if (!row) return;
-        ev.preventDefault();
-        if (U.key !== row.dataset.key || U.view !== 'chat') go('#/s/' + encodeURIComponent(row.dataset.key));
-        return;
-      }
+      if (!admin || (PANE || window.fleetPane).pageKey(ev)) return;
       if (U.view === 'chat' && ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'KeyA') {
         ev.preventDefault();
         if (chat.agent) confirmEnd(chat.host, chat.agent);
@@ -11831,17 +12654,6 @@
         if ((t.selectionStart ?? 0) !== (t.selectionEnd ?? 0) || String(getSelection())) return;
         ev.preventDefault();
         interruptChat();
-        return;
-      }
-      if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (ev.key === 'n' || ev.key === 'N') {
-        ev.preventDefault();
-        go('#/new');
-      } else if (ev.key === '/') {
-        ev.preventDefault();
-        if (small() && U.view !== 'home') go('#/');
-        else if (narrow()) toggleSide(true);
-        setTimeout(() => $('side-q').focus(), small() ? 300 : 0);
       }
     });
   }
@@ -12109,6 +12921,11 @@
   // tick keeps times fresh: elapsed ones every second, "4m ago" ones too
   // (they change once a minute at most).
   function tick() {
+    if (Date.now() >= nextWake) {
+      nextWake = Infinity;
+      invalidate('agents');
+      if (chat.agent && !isSnoozed(chat.agent)) renderBanners();
+    }
     for (const el of document.querySelectorAll('[data-since]')) {
       const t = dur(Date.now() - Number(el.dataset.since));
       if (el.textContent !== t) el.textContent = t;
@@ -12124,8 +12941,10 @@
   const SHARED = new URLSearchParams(location.search).has('share');
   linkToken = takeLinkToken();
   setTheme(theme());
-  restoreSnapshot();
-  buildSide();
+  if (!PANE) {
+    restoreSnapshot();
+    buildSide();
+  }
   if ($('toasts').showPopover) {
     $('toasts').popover = 'manual';
     $('toasts').showPopover();
@@ -12133,15 +12952,19 @@
   wireMenus();
   wireDialog();
   wireViewer();
-  wireSwipe();
-  wireWarm();
-  wireLaunch();
+  wireSplit();
   wireKeys();
-  wirePush();
-  wireShell();
   wireTouch();
   wireViewport();
-  wireGestures();
+  if (!PANE) {
+    wireSwipe();
+    wireWarm();
+    wireLaunch();
+    wirePal();
+    wirePush();
+    wireShell();
+    wireGestures();
+  }
   $('side-scrim').addEventListener('click', () => toggleSide(false));
   addEventListener('hashchange', () => {
     // A `fleet web` link opened in a tab that already shows the page.
@@ -12151,10 +12974,14 @@
     }
     route();
   });
-  // Another tab signed in or out.
+  // Another window signed in or out, showed a session, or changed the theme.
   addEventListener('storage', (ev) => {
+    if (ev.key === 'fleet.theme' || ev.key === null) setTheme(theme());
+    if (PANE) return;
     if (ev.key === TOKEN_KEY || ev.key === null) checkSession(false);
+    if (ev.key === 'fleet.seen') takeSeen(ev.newValue);
   });
+  addEventListener('resize', syncSplit);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => setTheme(theme()));
   // Crossing a layout's width: the views draw their bars anew.
   let layout = `${small()}${narrow()}`;
@@ -12176,14 +13003,15 @@
   // next start when going to the back (an app in the back may be ended).
   addEventListener('visibilitychange', () => {
     if (document.hidden) return storeAll();
-    reconnectNow();
+    if (!PANE) reconnectNow();
     if (U.view === 'chat') clearNotices(chat.id);
     if (U.view === 'prs') autoRefreshPulls();
   });
   addEventListener('pagehide', storeAll);
+  setInterval(tick, 1000);
+  if (PANE) return bootPane();
   addEventListener('online', reconnectNow);
   wireLaunchQueue();
-  setInterval(tick, 1000);
   setInterval(checkSocket, 5000);
   setConn('connecting');
   route();

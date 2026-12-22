@@ -44,6 +44,7 @@ func (m *manager) loop(ctx context.Context) {
 	var lastAuth time.Time
 	for {
 		m.reconcile(ctx)
+		m.wakeSnoozed(time.Now())
 		if time.Since(lastAuth) >= authSyncInterval && m.sandboxesLive() {
 			m.syncAuth(ctx, m.d.config())
 			lastAuth = time.Now()

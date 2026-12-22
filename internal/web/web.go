@@ -72,7 +72,9 @@ var pingEvery = 15 * time.Second
 
 var pingMsg = []byte(`{"type":"ping"}`)
 
-const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-src blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+// csp lets the page frame itself (the split view shows a second session in
+// a frame), and no other site frame it.
+const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-src 'self' blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
 
 // Source is what the dashboard shows; the daemon implements it.
 type Source interface {
@@ -168,6 +170,9 @@ type Source interface {
 	SetAutoResume(ctx context.Context, agent string, auto *bool, now bool) (*fleetv1.Agent, error)
 	// SetNote sets or ("") clears the note on an agent and returns it.
 	SetNote(agent, note string) (*fleetv1.Agent, error)
+	// SetSnooze puts a live agent aside for d, or wakes it (0), and
+	// returns it (fleetv1.Agent.snoozed_until_ms).
+	SetSnooze(agent string, d time.Duration) (*fleetv1.Agent, error)
 	// EditQueue adds a message to a live agent's queue, removes one, or
 	// pauses or resumes the queue, and returns the agent
 	// (fleetv1.EditQueueRequest).
@@ -543,6 +548,8 @@ type Agent struct {
 	Git *GitStatus `json:"git,omitempty"`
 	// Note is what the user noted on it, "" if nothing.
 	Note string `json:"note"`
+	// SnoozedUntilMs is until when the user put it aside, 0 if not.
+	SnoozedUntilMs int64 `json:"snoozedUntilMs"`
 	// Title is the conversation's title, "" before its first message.
 	Title string `json:"title"`
 	// Queue is what the user queued for it, next first; QueuePaused holds
@@ -756,6 +763,7 @@ func agentOf(a *fleetv1.Agent) Agent {
 		PullRequests:    make([]PullRequest, 0, len(a.PullRequests)),
 		Git:             gitOf(a.Git),
 		Note:            a.Note,
+		SnoozedUntilMs:  a.SnoozedUntilMs,
 		Title:           a.Title,
 		Queue:           make([]QueuedMessage, 0, len(a.Queue)),
 		QueuePaused:     a.QueuePaused,
@@ -838,7 +846,9 @@ type agentEntry struct {
 	limit       *AgentLimit
 	// pulls is how many of its pull requests were looked up.
 	pulls int
-	msg   []byte
+	// snoozed is until when the user put it aside (Unix ms), 0 if not.
+	snoozed int64
+	msg     []byte
 }
 
 type peerEntry struct {
@@ -953,7 +963,7 @@ func (h *hub) follow(ctx context.Context, events <-chan *fleetv1.Event) {
 			msg := encode("agent", "agent", a)
 			prev, ok := h.agents[a.ID]
 			if !ok || !bytes.Equal(prev.msg, msg) {
-				h.agents[a.ID] = agentEntry{createdAtMs: a.CreatedAtMs, state: a.State, limit: a.UsageLimit, pulls: lookedUp(a.PullRequests), msg: msg}
+				h.agents[a.ID] = agentEntry{createdAtMs: a.CreatedAtMs, state: a.State, limit: a.UsageLimit, pulls: lookedUp(a.PullRequests), snoozed: a.SnoozedUntilMs, msg: msg}
 				h.broadcastLocked(msg)
 			}
 			// Only changes seen live count: a (re)subscription's snapshot

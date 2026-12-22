@@ -308,6 +308,7 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("POST /api/agents/{id}/model", s.apiSwitchModel)
 	admin.HandleFunc("POST /api/agents/{id}/resume", s.apiResume)
 	admin.HandleFunc("POST /api/agents/{id}/note", s.apiNote)
+	admin.HandleFunc("POST /api/agents/{id}/snooze", s.apiSnooze)
 	admin.HandleFunc("POST /api/agents/{id}/secrets", s.apiSecrets)
 	admin.HandleFunc("POST /api/agents/{id}/queue", s.apiQueue)
 	admin.HandleFunc("POST /api/agents/{id}/merge", s.apiMerge)

@@ -361,6 +361,28 @@ func (s *Server) apiNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]Agent{"agent": agentOf(a)})
 }
 
+// apiSnooze puts an agent aside for some minutes ({"minutes": 120}), or
+// wakes it ({"minutes": 0}). Minutes and not a time, as the browser's clock
+// may be off.
+func (s *Server) apiSnooze(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Minutes *int `json:"minutes"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Minutes == nil {
+		writeError(w, http.StatusBadRequest, "minutes is required")
+		return
+	}
+	a, err := s.opts.Source.SetSnooze(r.PathValue("id"), time.Duration(*req.Minutes)*time.Minute)
+	if err != nil {
+		s.writeSourceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]Agent{"agent": agentOf(a)})
+}
+
 // secret is a secret shared with an agent, as the page sends it.
 type secret struct {
 	Name  string `json:"name"`

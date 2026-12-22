@@ -1,0 +1,74 @@
+// Run with: node --test internal/web/search_test.cjs
+// Exercise the dashboard's search ranking and attention rules without
+// booting its DOM.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const vm = require('node:vm');
+
+const app = readFileSync(join(__dirname, 'static/app.js'), 'utf8');
+// fn cuts one of the app's functions (or a const) out of its source.
+const fn = (head) => {
+  const from = app.indexOf(`\n  ${head}`);
+  assert.ok(from >= 0, head + ' is gone from app.js');
+  const line = app.indexOf('\n', from + 1);
+  if (app.slice(from, line).endsWith(';')) return app.slice(from, line);
+  return app.slice(from, app.indexOf('\n  }', from) + 4);
+};
+
+function dashboard() {
+  const context = vm.createContext({
+    Date, S: { server: {}, peers: [], labels: {}, groups: [], workflows: new Map() }, unread: new Set(),
+    hostName: (id) => (id ? 'studio' : 'zerox'), groupOf: () => null,
+  });
+  const code = ["const isFinished", "const isSnoozed", "const agentKey", "const baseName", "const folderOf", "const TEXTS",
+    "function searchText(", "function matches(", "function attention(", "function palScore("].map(fn).join('\n');
+  vm.runInContext(code + '\nconst isUnread = (host, a) => a.state === "idle" && unread.has(agentKey(host, a.id));', context);
+  const run = (js, vars) => vm.runInContext(js, Object.assign(context, vars));
+  return {
+    context,
+    why: (a, host = '') => run('attention({ a, host })', { a, host }),
+    finds: (a, words, host = '') => run('matches({ a, host }, words)', { a, host, words }),
+    score: (a, words) => run('(() => { const t = searchText({ a, host: "" }); return palScore(t.title, t.hay, words); })()', { a, words }),
+  };
+}
+
+test('attention: what goes no further without a person', () => {
+  const d = dashboard();
+  const later = Date.now() + 3600e3;
+  assert.equal(d.why({ id: '1', state: 'needs_input' }), 'input');
+  assert.equal(d.why({ id: '1', state: 'working' }), '');
+  assert.equal(d.why({ id: '1', state: 'exited' }), '');
+  assert.equal(d.why({ id: '1', state: 'idle', usageLimit: { resumeAtMs: later } }), '', 'resumes by itself');
+  assert.equal(d.why({ id: '1', state: 'idle', usageLimit: { autoResume: false } }), 'limit');
+  assert.equal(d.why({ id: '1', state: 'idle', queue: [{}], queuePaused: true }), 'queue');
+  assert.equal(d.why({ id: '1', state: 'idle' }), '', 'read already');
+  d.context.unread.add('1');
+  assert.equal(d.why({ id: '1', state: 'idle' }), 'reply');
+  d.context.S.workflows.set('1', [{ status: 'running' }]);
+  assert.equal(d.why({ id: '1', state: 'idle' }), '', 'its workflow goes on');
+});
+
+test('attention: not while snoozed, and again after', () => {
+  const d = dashboard();
+  assert.equal(d.why({ id: '1', state: 'needs_input', snoozedUntilMs: Date.now() + 60e3 }), '');
+  assert.equal(d.why({ id: '1', state: 'needs_input', snoozedUntilMs: Date.now() - 1 }), 'input');
+});
+
+test('search: every word, anywhere in what describes a session', () => {
+  const d = dashboard();
+  const a = { id: 'ab12cd', name: 'claude-web-1', title: 'Fix the login page', path: '/code/web', branch: 'fleet/claude-web-1', task: { key: 'KLX-7', title: 'Login broken' }, pullRequests: [{ number: 42, title: 'Login' }] };
+  for (const words of [['login'], ['page', 'fix'], ['web'], ['klx-7'], ['#42'], ['zerox'], ['ab12']]) assert.ok(d.finds(a, words), words.join(' '));
+  assert.ok(!d.finds(a, ['login', 'studio']));
+  assert.ok(d.finds({ ...a }, ['login', 'studio'], 'peer'), 'by the name of its machine');
+});
+
+test('search: names come before what only mentions the word', () => {
+  const d = dashboard();
+  const score = (title, extra) => d.score({ id: 'x', title, ...extra }, ['deploy']);
+  const ranks = [score('Deploy the site'), score('Fix deploy'), score('Redeployment'), score('Site', { note: 'deploy later' })];
+  assert.deepEqual(ranks, [...ranks].sort((x, y) => x - y));
+  assert.equal(new Set(ranks).size, 4);
+  assert.equal(score('Something else'), -1);
+});

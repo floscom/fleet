@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"time"
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
@@ -182,6 +183,11 @@ func (s *webSource) SetAutoResume(ctx context.Context, agent string, auto *bool,
 
 func (s *webSource) SetNote(agent, note string) (*fleetv1.Agent, error) {
 	a, err := s.d.agents.setNote(agent, note)
+	return a, webError(err)
+}
+
+func (s *webSource) SetSnooze(agent string, d time.Duration) (*fleetv1.Agent, error) {
+	a, err := s.d.agents.setSnooze(agent, d)
 	return a, webError(err)
 }
 

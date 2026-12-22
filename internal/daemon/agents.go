@@ -91,6 +91,9 @@ type agentRec struct {
 	Git *fleetv1.GitStatus `json:"git,omitempty"`
 	// Note is what the user noted on the agent (note.go).
 	Note string `json:"note,omitempty"`
+	// SnoozedUntilMs is until when the user put the agent aside, 0 if not
+	// (snooze.go).
+	SnoozedUntilMs int64 `json:"snoozed_until_ms,omitempty"`
 	// Secrets are the names of the secrets shared with the agent, sorted;
 	// their values are only in its secrets dir (secrets.go).
 	Secrets []string `json:"secrets,omitempty"`
@@ -186,6 +189,7 @@ func (a *agentRec) proto() *fleetv1.Agent {
 		Task:            a.Task.proto(),
 		Secrets:         slices.Clone(a.Secrets),
 		Permissions:     a.permissionsProto(),
+		SnoozedUntilMs:  a.SnoozedUntilMs,
 	}
 }
 

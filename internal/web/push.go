@@ -501,10 +501,22 @@ func hkdf(salt, ikm, info []byte, n int) []byte {
 // noticeLocked tells the user about a's change from prev (see notice and
 // limitNotice). "Needs you", "failed" and usage limits go out at once; "is
 // done" is held (holdDoneLocked), and any later change of the agent's
-// state drops it. An agent a usage limit stopped is not done.
+// state drops it. An agent a usage limit stopped is not done. Nothing goes
+// out about a snoozed agent; once its time is up, snoozeNotice tells what
+// it has for the user.
 func (h *hub) noticeLocked(prev agentEntry, a Agent) {
-	if a.State != prev.state || a.UsageLimit != nil {
+	if a.State != prev.state || a.UsageLimit != nil || a.SnoozedUntilMs != 0 {
 		h.dropDoneLocked(a.ID)
+	}
+	if a.SnoozedUntilMs != 0 {
+		return
+	}
+	if prev.snoozed != 0 {
+		// Woken by hand, the user is looking at it already.
+		if n, ok := snoozeNotice(a); ok && prev.snoozed <= time.Now().UnixMilli() {
+			h.sendLocked(n)
+		}
+		return
 	}
 	if n, ok := pullNotice(prev.pulls, a); ok {
 		h.sendLocked(n)
@@ -529,7 +541,7 @@ func (h *hub) noticeLocked(prev agentEntry, a Agent) {
 func (h *hub) sendLocked(n Notice) {
 	waiting := 0
 	for _, e := range h.agents {
-		if e.state == "needs_input" {
+		if e.state == "needs_input" && e.snoozed == 0 {
 			waiting++
 		}
 	}
@@ -624,6 +636,20 @@ func notice(prev string, a Agent) (Notice, bool) {
 		n.Body = n.Body[:300] + "…"
 	}
 	return n, true
+}
+
+// snoozeNotice says what to tell the user when the snooze of agent a is
+// over: it needs input, failed, hit a usage limit, or sits idle. One still
+// at work says so itself when it is done.
+func snoozeNotice(a Agent) (Notice, bool) {
+	if a.State == "idle" && a.UsageLimit != nil {
+		return limitNotice(nil, a)
+	}
+	n, ok := notice("working", a)
+	if ok && a.State == "idle" {
+		n.Title = firstNonEmpty(a.Name, a.Adapter) + " is back from snooze"
+	}
+	return n, ok
 }
 
 // noticeWhere names where agent a works, for a notice.

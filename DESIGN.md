@@ -48,6 +48,9 @@ component), `theme.js` (applies the theme before the first paint) and
   leads there, on phones a link in the amber "Needs you" card (the phone
   header has no room for another icon). The same card sits above the
   message box of the session that asks.
+  Search (Ctrl/Cmd+K) is a dialog over any view: sessions, folders and
+  views in one list, best match first; it answers within a frame, so it
+  works on a text made once per session, not on the rows.
   Devices holds machines (health, plan usage, folders) and paired apps.
   The sidebar's foot lists the machines, one a line: dot, name, a small
   load bar (orange past one task per CPU, red past 1.5), or why it is out
@@ -79,6 +82,19 @@ component), `theme.js` (applies the theme before the first paint) and
   as sessions come and go: folder groups first in their order, then
   folders A–Z (by machine: starred, this one, then A–Z); only the
   sessions inside a group go newest first.
+- Quick filter: All and Attention always, then the states in use.
+  Attention takes in what goes no further without a person: needs input, a
+  finished turn not read, a limit that won't resume, a paused queue. Its
+  count is amber above zero. The session opened from it stays listed while
+  it shows.
+- Snoozed: a group of its own under the live ones, folded, with the time
+  the next one is back. Out of the amber card, the counts, the title and
+  the badge. No color: nothing is wrong and nobody has to act.
+- Split view: two chats side by side from 900 px, the second this page in
+  a frame, so both have all a chat has. The list marks the right one with
+  a split icon and a fainter highlight. The panel lies over its own half.
+  Down to 360 px each: a half keeps the desktop's sizes, its header moves
+  note and snooze under "…", its message box takes the phones' "+".
 - Folder groups: folders of any machine under one name and a color
   (daemon's `groups.json`, `PUT /api/groups`, the "groups" message).
   Their sessions show under one header with a square swatch (state badges
@@ -142,7 +158,9 @@ component), `theme.js` (applies the theme before the first paint) and
   transcript (`"type":"ai-title"`) and falls back to the start of the first
   message, for Codex too (`Agent.title`).
 - Unread: the page keeps a last-seen time per session in localStorage
-  (`fleet.seen`); a turn that ended after it marks the row.
+  (`fleet.seen`); a turn that ended after it marks the row. Windows of one
+  browser share it, and what a split shows on the right counts as seen.
+- Snooze: `Agent.snoozed_until_ms`, kept by the session's own daemon.
 
 ## Open items
 

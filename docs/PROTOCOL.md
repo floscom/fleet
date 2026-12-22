@@ -1027,6 +1027,13 @@ effort the adapter does not offer);
   an `agent_upserted` event; `updated_at_ms` stays as it was.
 - Errors: `INVALID_ARGUMENT` (empty `agent`, more than 500 characters,
   not UTF-8); `NOT_FOUND`.
+- `Agent.snoozed_until_ms` is until when the user put the agent aside (0
+  if not): clients show it out of the way and tell the user nothing about
+  it meanwhile; the agent itself works on. The dashboard sets it over its
+  web API (`POST /api/agents/{id}/snooze`, `{"minutes": 120}`, 0 wakes
+  it); there is no RPC for it. The daemon keeps it across restarts and
+  sets it back to 0 once the time is up. Both changes come as
+  `agent_upserted` events; `updated_at_ms` stays as it was.
 
 **`EditQueueRequest{agent, add | remove | paused}` → `EditQueueResponse{agent}`**
 

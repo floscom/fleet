@@ -128,7 +128,8 @@ self.addEventListener('notificationclick', (ev) => {
   ev.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) {
-      if (!('focus' in w)) continue;
+      // Not the right half of a split view: its page shows the session.
+      if (!('focus' in w) || w.frameType === 'nested') continue;
       await w.focus();
       if (agent) w.postMessage({ type: 'openAgent', agent });
       return;
