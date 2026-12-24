@@ -179,6 +179,73 @@ func TestBackwardPaging(t *testing.T) {
 	}
 }
 
+func TestBackwardMessages(t *testing.T) {
+	// A message every half chunk, tool calls with much output in between.
+	parse := func(line []byte) []Entry {
+		kind := Tool
+		if line[0] == 'm' {
+			kind = User
+		}
+		text, _, _ := strings.Cut(string(line), " ")
+		return []Entry{{Kind: kind, Text: text}}
+	}
+	write := func(groups, tools, width int) (string, []string) {
+		var b strings.Builder
+		var want []string
+		for i := range groups {
+			want = append(want, fmt.Sprintf("m%d", i))
+			fmt.Fprintf(&b, "m%d hello\n", i)
+			for j := range tools {
+				want = append(want, fmt.Sprintf("t%d.%d", i, j))
+				fmt.Fprintf(&b, "t%d.%d %s\n", i, j, strings.Repeat("x", width))
+			}
+		}
+		return writeFile(t, b.String()), want
+	}
+	size := func(p string) int64 {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+
+	p, want := write(20, 4, backwardChunk/8)
+	var got []string
+	for before := size(p); before > 0; {
+		pg, err := BackwardMessages(p, before, 6, parse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pg.End != before || pg.Start >= before || pg.More {
+			t.Fatalf("page %d-%d (more %v) before %d", pg.Start, pg.End, pg.More, before)
+		}
+		if n := messages(pg.Entries); n < 6 && pg.Start > 0 || n > 9 {
+			t.Errorf("page of %d messages, want about 6", n)
+		}
+		got, before = append(texts(pg.Entries), got...), pg.Start
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("pages hold %d entries, want %d in order", len(got), len(want))
+	}
+
+	// Hardly any messages: it stops at its bounds.
+	p, _ = write(1, 3*maxBackEntries, 2000)
+	pg, err := BackwardMessages(p, size(p), 6, parse)
+	if n := len(pg.Entries); err != nil || pg.Start == 0 || n < maxBackEntries || n > 2*maxBackEntries {
+		t.Errorf("many calls: %d entries from %d, %v", n, pg.Start, err)
+	}
+	p, _ = write(1, 40, backwardChunk)
+	pg, err = BackwardMessages(p, size(p), 6, parse)
+	if n := pg.End - pg.Start; err != nil || pg.Start == 0 || n < maxBackBytes || n > maxBackBytes+2*backwardChunk {
+		t.Errorf("big calls: %d bytes from %d, %v", n, pg.Start, err)
+	}
+
+	if _, err := BackwardMessages(p, size(p)+1, 6, parse); !errors.Is(err, ErrShrunk) {
+		t.Errorf("past the end: %v", err)
+	}
+}
+
 func TestForwardMore(t *testing.T) {
 	// More than one forward chunk.
 	content, want := numbered(50000, 100)

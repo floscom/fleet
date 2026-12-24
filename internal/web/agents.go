@@ -51,6 +51,9 @@ const (
 	chatWait = 8 * time.Second
 	// chatPoll is how often a waiting chat request looks for news.
 	chatPoll = 300 * time.Millisecond
+	// earlierMessages is how many messages a page of older entries has at
+	// least, if the transcript holds them within transcript's bounds.
+	earlierMessages = 30
 	// runTimeout bounds starting an agent (a worktree, a container).
 	runTimeout = 75 * time.Second
 	// maxKeys caps the keys of one input request.
@@ -577,7 +580,8 @@ func (s *Server) apiChat(w http.ResponseWriter, r *http.Request) {
 //	                     v=<updatedAtMs the page knows>, held until there
 //	                     are some, the agent changed, or chatWait passed
 //	                     (or with asks=<ids>, its questions changed)
-//	file=F&before=N      entries before offset N (older)
+//	file=F&before=N      entries before offset N (older), about
+//	                     earlierMessages messages and the calls between them
 //
 // A file that is not the agent's transcript (anymore) gives the latest
 // entries of the current one, with Reset.
@@ -600,7 +604,7 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, find func() (
 		case c.Path == "":
 			reply.Reset = file != ""
 		case file == reply.File && beforeErr == nil && before >= 0:
-			err = reply.read(transcript.Backward(c.Path, before, c.Parse))
+			err = reply.read(transcript.BackwardMessages(c.Path, before, earlierMessages, c.Parse))
 		case file == reply.File && afterErr == nil && after >= 0:
 			err = reply.read(transcript.Forward(c.Path, after, c.Parse))
 		default:

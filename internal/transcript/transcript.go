@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -127,6 +128,11 @@ const (
 	// forwardChunk and backwardChunk bound the bytes one read looks at.
 	forwardChunk  = 4 << 20
 	backwardChunk = 1 << 20
+	// maxBackBytes and maxBackEntries bound what BackwardMessages reads
+	// looking for messages: a transcript can hold tens of MB of tool output
+	// and images between two of them.
+	maxBackBytes   = 32 << 20
+	maxBackEntries = 1000
 )
 
 // Page is a range of complete lines of a transcript.
@@ -182,6 +188,47 @@ func Backward(path string, before int64, parse Parser) (Page, error) {
 	p, err := read(f, start, before, parse)
 	p.More = false
 	return p, err
+}
+
+// BackwardMessages is Backward for a reader who wants more conversation:
+// it reads on, a chunk at a time, until the page holds at least n messages
+// (what a person, the agent or another agent said, not tool calls), the
+// file's start, or maxBackBytes or maxBackEntries.
+func BackwardMessages(path string, before int64, n int, parse Parser) (Page, error) {
+	p, err := Backward(path, before, parse)
+	if err != nil {
+		return p, err
+	}
+	chunks := [][]Entry{p.Entries} // the latest first
+	entries, msgs := len(p.Entries), messages(p.Entries)
+	for p.Start > 0 && msgs < n && entries < maxBackEntries && p.End-p.Start < maxBackBytes {
+		q, err := Backward(path, p.Start, parse)
+		if err != nil {
+			return p, err
+		}
+		if q.Start >= p.Start {
+			break
+		}
+		p.Start = q.Start
+		chunks = append(chunks, q.Entries)
+		entries += len(q.Entries)
+		msgs += messages(q.Entries)
+	}
+	slices.Reverse(chunks)
+	p.Entries = slices.Concat(chunks...)
+	return p, nil
+}
+
+// messages counts the messages among es.
+func messages(es []Entry) int {
+	n := 0
+	for _, e := range es {
+		switch e.Kind {
+		case User, Assistant, Message:
+			n++
+		}
+	}
+	return n
 }
 
 // ErrShrunk means the file is shorter than an offset read before.
