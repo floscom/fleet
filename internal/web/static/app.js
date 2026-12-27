@@ -10412,9 +10412,12 @@
     frame.contentWindow.postMessage({ type: 'netmap', key, source: want.source, config: want.config }, location.origin);
   }
 
+  // The frame's "ready" is told apart by its window. Its drawing is matched
+  // by what was asked for instead: WebKit does not name the frame as the
+  // source of a message it posts once Mermaid is done.
   addEventListener('message', (ev) => {
-    if (!netmap.frame || ev.source !== netmap.frame.contentWindow || ev.origin !== location.origin || !ev.data) return;
-    if (ev.data.type === 'netmap-ready') {
+    if (!netmap.frame || ev.origin !== location.origin || !ev.data) return;
+    if (ev.data.type === 'netmap-ready' && ev.source === netmap.frame.contentWindow) {
       netmap.ready = true;
       netmap.sent = '';
       return drawNetmap();
