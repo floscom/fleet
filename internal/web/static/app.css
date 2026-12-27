@@ -2838,6 +2838,14 @@ li:first-child > .perm-other { border-top: 0; }
 .bd-code { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 5px; background: var(--bg-surface); color: var(--fg-2); }
 .bd-why { margin-bottom: 12px; }
 
+/* The filter: a project and a machine. What is chosen is marked, so a
+   short list explains itself. */
+.select.bd-pick { max-width: 220px; min-width: 0; text-overflow: ellipsis; }
+.select.bd-pick.on { border-color: var(--fg); background: var(--bg-selected); font-weight: 600; }
+.bd-clear { padding: 0 10px; }
+.bd-hidden { display: flex; align-items: center; gap: 6px; margin: 0 0 14px; font-size: 13.5px; color: var(--amber); }
+.bd-hidden .i { width: 15px; height: 15px; flex: none; }
+
 /* One of them: what it is, the question it waits on, its text, its
    thread. */
 .bd-page { max-width: 760px; }
@@ -2883,6 +2891,9 @@ li:first-child > .perm-other { border-top: 0; }
 .bd-box-f { display: flex; justify-content: flex-end; }
 @media (max-width: 639px) {
   .nav-link.on-phone { height: 44px; margin: -6px 0 -4px; }
+  .select.bd-pick { flex: 1 1 40%; max-width: none; }
+  .page-acts .btn.bd-clear { flex: none; }
+  .bd-lists .page-acts .btn { height: 40px; }
   .bd-row > a { padding: 12px 12px 13px; gap: 10px; }
   .bd-acts .btn { height: 40px; flex: 1 1 auto; font-size: 13.5px; }
   .bd-box-f .btn { height: 44px; flex: 1; }
