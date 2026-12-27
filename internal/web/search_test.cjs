@@ -64,6 +64,24 @@ test('search: every word, anywhere in what describes a session', () => {
   assert.ok(d.finds({ ...a }, ['login', 'studio'], 'peer'), 'by the name of its machine');
 });
 
+test('board: the filter by project and machine', () => {
+  const context = vm.createContext({});
+  vm.runInContext(['function boardAt(', 'function boardShown('].map(fn).join('\n'), context);
+  const shown = (th, project, at) => vm.runInContext('boardShown(th, project, at)', Object.assign(context, { th, project, at }));
+  const on = (machineId) => ({ machineId });
+  const shop = { project: 'shop', task: { holder: on('m1'), assignee: on('m2') } };
+  assert.ok(shown(shop, '', ''));
+  assert.ok(shown(shop, 'shop', 'm1'), 'where it is worked on');
+  assert.ok(!shown(shop, 'shop', 'm2'), 'not where it was kept for');
+  assert.ok(!shown(shop, 'site', 'm1'));
+  assert.ok(shown({ project: 'shop/checkout', task: {} }, 'shop', ''), 'a project has those below it');
+  assert.ok(!shown({ project: 'shopping', task: {} }, 'shop', ''));
+  assert.ok(shown({ project: 'shop', task: { assignee: on('m2') } }, '', 'm2'), 'kept for it');
+  assert.ok(shown({ project: 'shop', task: {} }, '', 'none'), 'anyone\'s');
+  assert.ok(!shown(shop, '', 'none'));
+  assert.ok(shown({ project: 'shop', author: on('m1') }, '', 'm1'), 'a thread, where it was started');
+});
+
 test('search: names come before what only mentions the word', () => {
   const d = dashboard();
   const score = (title, extra) => d.score({ id: 'x', title, ...extra }, ['deploy']);

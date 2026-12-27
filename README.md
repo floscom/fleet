@@ -389,7 +389,8 @@ fleet board tasks complete 1 "Done on branch fleet/task-1"
 - To move the board, stop fleet on the old machine, copy `board.db` to the
   new one and run `fleet board host --here --force` there. Without the copy
   the new one starts empty. `board.db` is the only copy: include it in your
-  backups.
+  backups, with `board.db-wal` beside it while fleet runs (it holds the
+  latest changes).
 - Everybody with the fleet key reads all of it: no secrets on the board.
   Agents in Docker sandboxes can't use it.
 
@@ -796,8 +797,9 @@ from the link; the same key unlocks every machine in the fleet, no
   CPU, memory, swap, disk and load, with a meter that turns amber/red near
   capacity.
 - **Work with the board** — the fleet's [tasks and threads](#the-board) as
-  lists: what needs an answer, what is worked on, ready or waiting. Open
-  one to answer, comment, assign it to a folder of any machine, or end it.
+  lists: what needs an answer, what is worked on, ready or waiting, for all
+  of it or one project and one machine. Open one to answer, comment, assign
+  it to a folder of any machine, or end it.
 - **Jump to other fleets** — every other machine on Devices links to its
   own dashboard, which has its own admin token (unlock it there too).
 

@@ -50,7 +50,10 @@ component), `theme.js` (applies the theme before the first paint) and
   message box of the session that asks.
   Board is the fleet's tasks and threads as plain lists by what each needs
   (needs an answer, in work, ready, waiting, threads; finished folded), no
-  columns to drag: agents move the tasks, people answer and assign. A row
+  columns to drag: agents move the tasks, people answer and assign. Two
+  selects narrow them to a project and a machine (where a task is worked
+  on, else where it is kept for; or Unassigned), each choice with its open
+  tasks; a question the filter hides is still named above the lists. A row
   is one link to its own page: the question with a field for the answer or
   the result on top, then the text, the thread and a comment field. Its
   link (under Pull requests; on phones a line above the search, once a

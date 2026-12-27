@@ -3644,13 +3644,15 @@
 
   const BOARD_OPEN = ['BLOCKED', 'CLAIMED', 'READY', 'WAITING'];
   const BOARD_DONE = ['COMPLETED', 'FAILED', 'CANCELED'];
-  const BOARD_DONE_MAX = 100;
+  const BOARD_DONE_MAX = 100; // finished tasks read; more to filter them
+  const BOARD_DONE_FILTER_MAX = 500;
   const BOARD_WAIT_MS = 700; // between two reads while the board keeps changing
   const BD = {
     lists: null, // {tasks, talk, projects} as read last
     done: null, // the finished tasks, once their section was opened
     doneOpen: false,
-    project: load('fleet.boardProject', ''), // the project shown, '' all
+    project: load('fleet.boardProject', ''), // the filter: the project shown, '' all,
+    at: load('fleet.boardAt', ''), // and the machine: its server id, 'none' for unassigned tasks, '' all
     error: '', // why the lists could not be read
     rev: -1, // the board's revision they were read at
     loading: false,
@@ -3765,9 +3767,9 @@
         const list = (kind, states, limit) => boardOp({ list: { kind, states, limit } }).then((r) => r.threads || []);
         const [tasks, talk, projects, done] = await Promise.all([
           list('KIND_TASKS', boardStates(BOARD_OPEN), 500),
-          list('KIND_THREADS', [], 50),
+          list('KIND_THREADS', [], 200),
           boardOp({ projects: {} }).then((r) => r.projects || []),
-          BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), BOARD_DONE_MAX) : null,
+          BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), BD.project || BD.at ? BOARD_DONE_FILTER_MAX : BOARD_DONE_MAX) : null,
         ]);
         BD.lists = { tasks, talk, projects };
         BD.done = done;
@@ -3804,7 +3806,7 @@
     const k = th.task;
     const st = k ? taskState(k) : 'talk';
     const facts = [h('span', 'mono', '#' + th.id)];
-    if (!BD.project) facts.push(h('span', null, th.project));
+    if (th.project !== BD.project) facts.push(h('span', null, th.project));
     if (k && k.holder) facts.push(boardWho(k.holder, true));
     else if (k && k.assignee) facts.push(h('span', null, 'for ' + boardTarget(k.assignee)));
     else if (!k) facts.push(h('span', null, 'by ', boardWho(th.author, true)));
@@ -3819,6 +3821,60 @@
       relTime(Number((k && k.doneAtMs) || th.updatedAtMs || th.createdAtMs), 'bd-time')));
   }
 
+  // boardAt is the machine a task belongs to: where it is worked on or was
+  // finished, else where it is kept for; 'none' while it is anyone's. A
+  // thread that is no task belongs to the machine it was started on.
+  function boardAt(th) {
+    const k = th.task;
+    const a = k ? k.holder || k.assignee : th.author;
+    return (a && a.machineId) || 'none';
+  }
+
+  // boardShown tells whether th passes the filter: a project (with those
+  // below it, "shop/checkout") and a machine, '' for all.
+  function boardShown(th, project, at) {
+    return (!project || th.project === project || th.project.startsWith(project + '/')) && (!at || boardAt(th) === at);
+  }
+
+  // boardFilter sets the filter's project or at and draws the lists with it.
+  function boardFilter(set) {
+    Object.assign(BD, set);
+    save('fleet.boardProject', BD.project);
+    save('fleet.boardAt', BD.at);
+    if (BD.doneOpen && BD.done && BD.done.length >= BOARD_DONE_MAX) loadBoard();
+    renderBoard();
+  }
+
+  // boardFilters are the choices of project and machine, each with how many
+  // open tasks it leaves beside the other one.
+  function boardFilters(L) {
+    const all = [...L.tasks, ...L.talk, ...(BD.done || [])];
+    const names = L.projects.map((p) => p.name);
+    if (BD.project && !names.includes(BD.project)) BD.project = '';
+    const machines = new Map();
+    for (const th of all) {
+      const k = th.task;
+      const a = k ? k.holder || k.assignee : th.author;
+      if (a && a.machineId) machines.set(a.machineId, boardMachine(a.machineId, a.machine));
+    }
+    // The one chosen stays, also once it has nothing left.
+    if (BD.at && BD.at !== 'none' && !machines.has(BD.at)) machines.set(BD.at, boardMachine(BD.at, ''));
+    const count = (project, at) => {
+      const n = L.tasks.filter((th) => boardShown(th, project, at)).length;
+      return n ? ` (${n})` : '';
+    };
+    const pick = (key, what, all, opts) => h('select', {
+      class: 'select prv-repo bd-pick' + (BD[key] ? ' on' : ''), 'aria-label': what, 'data-focus': 'pick-' + key,
+      onchange: (ev) => boardFilter({ [key]: ev.target.value }),
+    }, h('option', { value: '', selected: !BD[key] }, all), opts.map(([v, text]) => h('option', { value: v, selected: v === BD[key] }, text)));
+    const byName = [...machines].sort((x, y) => x[1].localeCompare(y[1]));
+    return [
+      names.length ? pick('project', 'Project', 'All projects', names.map((n) => [n, n + count(n, BD.at)])) : null,
+      all.length || BD.at ? pick('at', 'Machine', 'All machines', [...byName, ['none', 'Unassigned']].map(([id, n]) => [id, n + count(BD.project, id)])) : null,
+      BD.project || BD.at ? h('button', { type: 'button', class: 'btn ghost bd-clear', 'data-focus': 'clear', onclick: () => boardFilter({ project: '', at: '' }) }, 'Clear') : null,
+    ];
+  }
+
   function renderBoard() {
     const main = $('main');
     if (!admin) return lockedView(main);
@@ -3831,28 +3887,20 @@
     const kept = b && b.keeperId;
     const L = BD.lists;
     const { open, asks } = boardOpen();
+    const picks = kept && L ? boardFilters(L) : [];
+    const filtered = !!(BD.project || BD.at) && kept && L;
+    const shown = (th) => boardShown(th, BD.project, BD.at);
     const sub = [];
     if (kept) {
-      if (open || !b.error) sub.push(open ? plural(open, 'open task') : 'No open tasks');
+      if (filtered) sub.push(`${L.tasks.filter(shown).length} of ${plural(L.tasks.length, 'open task')}`);
+      else if (open || !b.error) sub.push(open ? plural(open, 'open task') : 'No open tasks');
       if (asks) sub.push(`${asks} ${asks === 1 ? 'needs' : 'need'} an answer`);
       sub.push((sub.length ? 'kept on ' : 'Kept on ') + boardMachine(b.keeperId, b.keeper));
     } else if (b) sub.push('Tasks and threads the whole fleet shares');
 
     const acts = [];
     if (kept && L) {
-      const names = L.projects.map((p) => p.name);
-      if (BD.project && !names.includes(BD.project)) BD.project = '';
-      if (names.length > 1) {
-        acts.push(h('select', {
-          class: 'select prv-repo', 'aria-label': 'Project', 'data-focus': 'project',
-          onchange: (ev) => {
-            BD.project = ev.target.value;
-            save('fleet.boardProject', BD.project);
-            renderBoard();
-          },
-        }, h('option', { value: '', selected: !BD.project }, 'All projects'), L.projects.map((p) => h('option', { value: p.name, selected: p.name === BD.project }, p.name))));
-      }
-      acts.push(h('button', { type: 'button', class: 'btn primary', 'data-focus': 'new', onclick: () => boardTaskDialog() }, icon('plus'), 'New task'));
+      acts.push(...picks, h('button', { type: 'button', class: 'btn primary', 'data-focus': 'new', onclick: () => boardTaskDialog() }, icon('plus'), 'New task'));
     }
 
     let body;
@@ -3875,9 +3923,14 @@
       body = [why ? h('p', 'tm-callout warn bd-why', why) : null];
       if (!L) body.push(why ? null : h('p', 'prv-none', 'Loading…'));
       else {
-        const inP = (th) => !BD.project || th.project === BD.project;
-        const tasks = L.tasks.filter(inP);
-        const talk = L.talk.filter(inP);
+        const tasks = L.tasks.filter(shown);
+        const talk = L.talk.filter(shown);
+        // A question the filter hides still waits for an answer.
+        const hidden = L.tasks.filter((th) => taskState(th.task) === 'blocked' && !shown(th)).length;
+        if (hidden) {
+          body.push(h('p', 'bd-hidden', icon('alert'), h('span', null, `${plural(hidden, 'task')} outside this filter ${hidden === 1 ? 'needs' : 'need'} an answer. `,
+            h('button', { type: 'button', class: 'link-btn', 'data-focus': 'show-all', onclick: () => boardFilter({ project: '', at: '' }) }, 'Show all'))));
+        }
         const sec = (cls, title, items, n) => h('section', { class: 'prv-sec ' + cls, 'aria-label': typeof title === 'string' ? title : 'Finished' },
           h('h2', 'sec-title', title, n ? h('span', 'muted', String(n)) : null),
           items ? h('ul', 'list-card prv-list', items.map(boardRow)) : null);
@@ -3886,12 +3939,12 @@
           if (items.length) body.push(sec(st, title, items, items.length));
         }
         if (!tasks.length && !talk.length) {
-          body.push(h('p', 'prv-none', BD.project ? `Nothing open in ${BD.project}.` : 'Nothing open. Agents make tasks with ', BD.project ? null : [h('code', 'bd-code', 'fleet board tasks create'), '.']));
+          body.push(h('p', 'prv-none', filtered ? 'Nothing open matches this filter.' : 'Nothing open. Agents make tasks with ', filtered ? null : [h('code', 'bd-code', 'fleet board tasks create'), '.']));
         }
         if (talk.length) body.push(sec('talk', 'Threads', talk, talk.length));
         const total = BOARD_DONE.reduce((sum, s) => sum + (b.tasks[s.toLowerCase()] || 0), 0);
         if (total) {
-          const done = BD.done && BD.done.filter(inP);
+          const done = BD.done && BD.done.filter(shown);
           body.push(sec('done', h('button', {
             type: 'button', class: 'prv-toggle', 'aria-expanded': String(BD.doneOpen), 'data-focus': 'done',
             onclick: () => {
@@ -3899,8 +3952,8 @@
               if (BD.doneOpen && !BD.done) loadBoard();
               renderBoard();
             },
-          }, icon('chevron-down'), 'Finished'), BD.doneOpen && done && done.length ? done : null, BD.project ? (done || []).length : total));
-          if (BD.doneOpen && !(done && done.length)) body.push(h('p', 'prv-none', done ? 'Nothing finished here.' : 'Loading…'));
+          }, icon('chevron-down'), 'Finished'), BD.doneOpen && done && done.length ? done : null, filtered ? (done || []).length : total));
+          if (BD.doneOpen && !(done && done.length)) body.push(h('p', 'prv-none', done ? 'Nothing finished matches this filter.' : 'Loading…'));
         }
       }
     }
