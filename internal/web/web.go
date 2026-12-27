@@ -76,6 +76,11 @@ var pingMsg = []byte(`{"type":"ping"}`)
 // a frame), and no other site frame it.
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-src 'self' blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
 
+// netmapCSP is the policy of netmap.html, the hidden frame that draws the
+// network map: Mermaid needs inline styles to measure and draw, which the
+// dashboard itself keeps forbidding.
+const netmapCSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+
 // Source is what the dashboard shows; the daemon implements it.
 type Source interface {
 	// Info describes this daemon.
@@ -401,6 +406,9 @@ func (s *Server) handler() http.Handler {
 		case "/ws":
 			s.serveWS(w, r)
 		default:
+			if r.URL.Path == "/netmap.html" {
+				h.Set("Content-Security-Policy", netmapCSP)
+			}
 			if !serveAsset(w, r) {
 				files.ServeHTTP(w, r)
 			}

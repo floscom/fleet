@@ -758,6 +758,11 @@ a dot per machine shows whether it's online. The page updates over a
 WebSocket as agents start, change state or exit, and follows the device's
 light/dark mode (or the one picked in Settings).
 
+At the top of **Devices** a **network map** (a [Mermaid](https://mermaid.js.org)
+chart) shows this machine, the machines it sees, whether each is reached over
+the LAN or Tailscale and whether it is in the fleet, and the paired apps. It
+is this daemon's view: how the others see each other is not on it.
+
 **Viewing needs nothing; managing needs the admin link.** Run `fleet web`
 on the server:
 

@@ -540,6 +540,7 @@
       localStorage.setItem('fleet.theme', t);
     } catch {}
     paintThemeColor();
+    if (U.view === 'devices') renderDevices(); // the network map is drawn in the theme's colours
   }
 
   // paintThemeColor colours the browser's bars as the page under them: the
@@ -10251,6 +10252,7 @@
           h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Devices'),
             h('p', 'page-sub', `${up} of ${plural(ms.length, 'machine')} online` + (devs.length ? ` · ${devs.filter((d) => d.connected).length} of ${plural(devs.length, 'paired app')} online` : ''))),
           admin ? h('button', { type: 'button', class: 'btn', onclick: openJoin }, icon('plus'), 'Add a machine') : null),
+        netmapSec(ms, devs),
         ms.map(machineCard),
         h('h2', 'sec-title', 'Paired apps', devs.length ? h('span', 'muted', String(devs.length)) : null),
         devs.length ? h('div', 'list-card', devs.map((d) => h('div', 'app-row',
@@ -10270,6 +10272,123 @@
     }
     for (const m of ms) if (m.state === 'joined' && admin && !S.peerRoots.has(m.id)) loadPeerRoots(m.id);
     if (admin && ms.some((m) => m.state === 'not_joined')) watchJoin();
+  }
+
+  // ------------------------------------------------------------ network map
+  //
+  // This machine in the middle, the other machines it sees and how it
+  // reaches them, and the apps paired with it, drawn by Mermaid in a hidden
+  // frame (netmap.js). It is this daemon's view: what the others see among
+  // themselves it does not know.
+
+  const netmap = { frame: null, ready: false, want: null, sent: '', done: null, error: '' };
+
+  // netKind is the network an address is on: Tailscale's ranges, else local.
+  const netKind = (a) => (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a) || /^fd7a:115c:a1e0:/i.test(a) ? 'Tailscale' : 'LAN');
+
+  // mmText quotes s for a Mermaid label: names come from other machines, so
+  // everything that could mean something to Mermaid is an entity code.
+  const mmText = (s) => String(s).replace(/[^\p{L}\p{N} .:_+-]/gu, (c) => `#${c.codePointAt(0)};`);
+  const mmLabel = (...lines) => `"${lines.filter(Boolean).map(mmText).join('<br/>')}"`;
+
+  // themeColor is the CSS variable name as #rrggbb in the theme shown.
+  function themeColor(name) {
+    const el = h('span');
+    el.style.color = `var(${name})`;
+    document.body.append(el);
+    const rgb = getComputedStyle(el).color.match(/[\d.]+/g) || [0, 0, 0];
+    el.remove();
+    return '#' + rgb.slice(0, 3).map((v) => Math.round(+v).toString(16).padStart(2, '0')).join('');
+  }
+
+  // netmapSource is the chart of machines ms and paired apps devs, and the
+  // same in words for those who do not see it.
+  function netmapSource(ms, devs) {
+    const live = allAgents().filter((x) => !isFinished(x.a));
+    const sessions = (m) => (hostUp(m.state) && (admin || m.state === 'self') ? plural(live.filter((x) => x.host === m.id).length, 'live session') : '');
+    const self = ms.find((m) => m.state === 'self');
+    // A phone has room for two columns: the network goes into the box, not
+    // on the line, and the apps go beside the machines.
+    const phone = small();
+    const lines = ['flowchart LR', `  self[${mmLabel(self.name, 'this machine', sessions(self))}]:::self`];
+    const words = [`This machine, ${self.name}.`];
+    ms.filter((m) => m !== self).forEach((m, i) => {
+      const addrs = (m.peer && m.peer.addrs) || [];
+      const via = [...new Set(addrs.map(netKind))].sort().join(' + ') || 'network';
+      const state = MACHINE_STATE[m.state][1];
+      const cls = m.state === 'joined' ? 'up' : m.state === 'not_joined' ? 'warn' : m.state === 'unreachable' ? 'bad' : 'off';
+      lines.push(`  m${i}[${mmLabel(m.name, addrs.find((a) => netKind(a) === 'LAN') || addrs[0], phone && via, sessions(m) || state)}]:::${cls}`);
+      lines.push(`  self ${m.state === 'joined' ? '---' : '-.-'}${phone ? '' : `|${mmLabel(via)}|`} m${i}`);
+      words.push(`${m.name}: ${state}, over ${via}.`);
+    });
+    if (devs.length) {
+      lines.push(`  subgraph apps[${mmLabel('Paired apps')}]`);
+      devs.forEach((d, i) => lines.push(`    a${i}(${mmLabel(d.name || d.id, PLATFORM[d.platform] || d.platform)}):::${d.connected ? 'up' : 'off'}`));
+      lines.push('  end');
+      devs.forEach((d, i) => {
+        const line = d.connected ? '---' : '-.-';
+        lines.push(phone ? `  self ${line} a${i}` : `  a${i} ${line} self`);
+      });
+      words.push(`Paired apps: ${devs.map((d) => `${d.name || d.id} (${d.connected ? 'online' : 'offline'})`).join(', ')}.`);
+    }
+    const c = Object.fromEntries(['bg', 'bg-surface', 'bg-raised', 'fg', 'fg-3', 'line', 'line-ctl', 'green', 'warn', 'red'].map((n) => [n, themeColor('--' + n)]));
+    const style = (name, stroke, more = '') => lines.push(`  classDef ${name} fill:${c['bg-raised']},stroke:${stroke},color:${c.fg}${more}`);
+    style('self', c.fg, ',stroke-width:2.5px');
+    style('up', c.green, ',stroke-width:1.5px');
+    style('warn', c.warn, ',stroke-width:1.5px');
+    style('bad', c.red, ',stroke-width:1.5px');
+    style('off', c['line-ctl'], ',stroke-dasharray:4 3');
+    const config = {
+      look: 'classic',
+      flowchart: { wrappingWidth: 320, nodeSpacing: 16, rankSpacing: phone ? 30 : 90, padding: 10 },
+      fontFamily: getComputedStyle(document.body).fontFamily,
+      themeVariables: {
+        fontSize: '14px', background: c.bg, primaryColor: c['bg-raised'], primaryTextColor: c.fg, primaryBorderColor: c['line-ctl'],
+        lineColor: c['line-ctl'], textColor: c['fg-3'], edgeLabelBackground: c.bg, clusterBkg: c.bg, clusterBorder: c.line, titleColor: c['fg-3'],
+      },
+    };
+    return { source: lines.join('\n'), config, words: words.join(' ') };
+  }
+
+  // drawNetmap asks the frame for the chart wanted, once it is there.
+  function drawNetmap() {
+    const { want, frame } = netmap;
+    const key = want && JSON.stringify([want.source, want.config]);
+    if (!netmap.ready || !want || netmap.sent === key) return;
+    netmap.sent = key;
+    frame.contentWindow.postMessage({ type: 'netmap', key, source: want.source, config: want.config }, location.origin);
+  }
+
+  addEventListener('message', (ev) => {
+    if (!netmap.frame || ev.source !== netmap.frame.contentWindow || ev.origin !== location.origin || !ev.data) return;
+    if (ev.data.type === 'netmap-ready') {
+      netmap.ready = true;
+      netmap.sent = '';
+      return drawNetmap();
+    }
+    if (ev.data.type !== 'netmap' || ev.data.key !== netmap.sent) return;
+    netmap.error = ev.data.error || '';
+    if (!ev.data.error) netmap.done = ev.data;
+    if (U.view === 'devices') renderDevices();
+  });
+
+  function netmapSec(ms, devs) {
+    // Outside the view, which is built anew each time: moving a frame
+    // reloads it. Off screen rather than hidden, so text can be measured.
+    if (!netmap.frame) {
+      netmap.frame = h('iframe', { class: 'netmap-frame', src: '/netmap.html', title: 'Network map renderer', 'aria-hidden': 'true', tabindex: '-1' });
+      document.body.append(netmap.frame);
+    }
+    netmap.want = netmapSource(ms, devs);
+    drawNetmap();
+    let body = h('p', 'netmap-note', netmap.error ? `Could not draw the network: ${netmap.error}` : 'Drawing the network…');
+    if (netmap.done && !netmap.error) {
+      body = h('img', { src: netmap.done.url, width: netmap.done.width, height: netmap.done.height, alt: netmap.want.words });
+    }
+    return h('section', { class: 'netmap-sec', 'aria-label': 'Network' },
+      h('h2', 'sec-title', 'Network', h('span', 'muted', 'as this machine sees it')),
+      h('div', 'netmap', body),
+      h('p', 'netmap-key', 'Solid line: in this fleet, or an app online. Dotted: not.'));
   }
 
   const PLATFORM = { macos: 'macOS', ios: 'iOS', ipados: 'iPadOS', linux: 'Linux', windows: 'Windows', android: 'Android' };
@@ -12939,7 +13058,7 @@
       { icon: 'pr', label: 'Pull requests', words: 'prs merge github', run: () => go('#/prs') },
       { icon: 'checklist', label: 'Board', words: 'tasks projects threads assign', run: () => go('#/board') },
       { icon: 'shield', label: 'Permissions', words: 'allow deny requests', run: () => go('#/permissions') },
-      { icon: 'server', label: 'Devices', words: 'machines folders roots', run: () => go('#/devices') },
+      { icon: 'server', label: 'Devices', words: 'machines folders roots network map hosts', run: () => go('#/devices') },
       { icon: 'users', label: 'Teams', words: 'skills share', run: () => go('#/teams') },
       { icon: 'settings', label: 'Settings', words: 'theme notifications shortcuts sign out', run: openSettings },
     ];

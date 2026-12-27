@@ -1539,6 +1539,14 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .sec-title { display: flex; align-items: baseline; gap: 8px; margin: 28px 0 10px; font-size: 13px; font-weight: 650; color: var(--fg-2); }
 .sec-title .muted { font-weight: 500; }
 
+.netmap-sec { margin-bottom: 24px; }
+.netmap-sec .sec-title { margin-top: 0; }
+.netmap { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); padding: 16px; }
+@media (max-width: 639px) { .netmap { padding: 8px; } }
+.netmap img { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.netmap-key { margin: 8px 0 0; font-size: 12px; color: var(--fg-3); }
+.netmap-note { margin: 0; color: var(--fg-3); text-align: center; }
+.netmap-frame { position: fixed; left: -10000px; top: 0; width: 1200px; height: 800px; border: 0; visibility: hidden; }
 .mach { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); margin-bottom: 12px; overflow: hidden; }
 .mach.off { background: var(--bg-sunk); }
 .mach-h { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 14px 14px 16px; }
