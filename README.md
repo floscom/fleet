@@ -166,13 +166,17 @@ root in one go: `fleet start --root .` (see
 On the laptop, with the code and fingerprint that `fleet pair` printed:
 
 ```sh
-fleet discover                  # daemons on the LAN
+fleet discover                  # daemons on the LAN and the tailnet
 fleet connect studio --code ABCD-EFGH --fingerprint 3b4405b1be5c9a1f
 fleet -H studio ls
 fleet -H studio run claude code:api --attach
 fleet -H studio run codex code:web --prompt "fix the flaky test"
 fleet -H studio attach codex-web-1 --read-only
 ```
+
+With [Tailscale](https://tailscale.com) running on the server, `fleet pair`
+prints the command with the server's Tailscale address, so the laptop can
+pair from any network.
 
 `-H` (or `FLEET_HOST`) takes a paired server's name, id prefix or
 address. Without it, commands talk to the local daemon.
@@ -220,9 +224,9 @@ address. Without it, commands talk to the local daemon.
 | `fleet prs [agent] [-a] [--json]` | List the GitHub pull requests agents created, open ones unless `-a`. |
 | `fleet merge <agent> [pr] [--squash\|--merge\|--rebase] [-d]` | Merge a pull request an agent created (its only open one unless `pr`, a number or URL) with the daemon host's `gh`; `-d` deletes the branch on GitHub. |
 | `fleet git <agent> [status\|fetch\|pull\|push] [--rebase\|--merge] [--base] [-f]` | Show the git state of an agent's checkout, or fetch, pull (fast-forward unless `--rebase`/`--merge`; `--base` from the remote's default branch) or push it (`-f`: with lease) with git on the daemon host. |
-| `fleet pair [--ttl 5m]` | Create a one-time pairing code (at most 5 minutes). |
-| `fleet connect [addr\|name] --code CODE [--fingerprint HEX] [--name N]` | Pair this machine with a remote daemon. |
-| `fleet discover [--timeout 2s]` | List daemons on the LAN. |
+| `fleet pair [--ttl 5m]` | Create a one-time pairing code (at most 5 minutes) and print the `fleet connect` command for the other machine, with this one's Tailscale address if Tailscale runs. |
+| `fleet connect [addr\|name] --code CODE [--fingerprint HEX] [--name N]` | Pair this machine with a remote daemon: its address, or its name, host name or id prefix as `fleet discover` lists them. |
+| `fleet discover [--timeout 3s]` | List daemons on the LAN and, with Tailscale running, the tailnet. |
 | `fleet servers` / `servers rm <name\|id>` | Daemons this machine is paired with. |
 | `fleet devices` / `devices revoke <id\|name>` | Devices paired with the daemon. |
 | `fleet web [--rotate]` | Print admin links for this machine's [web dashboard](#web-dashboard) and the `fleet start --join` command for other machines; `--rotate` signs every browser out. Run it on the server. |

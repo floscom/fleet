@@ -334,6 +334,9 @@ On the other machine run:
     fleet connect studio --code ABCD-EFGH --fingerprint 3b4405b1be5c9a1f
 ```
 
+With Tailscale running on the server, the command names the server's
+Tailscale address instead of its host name.
+
 A paired app can issue a code itself with `CreatePairingCodeRequest` and
 show the code plus `server_id` the same way.
 

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,11 +20,19 @@ import (
 	"fleet/internal/config"
 	"fleet/internal/discovery"
 	"fleet/internal/identity"
+	"fleet/internal/web"
 )
 
 const (
 	connectTimeout = 30 * time.Second
-	nameLookupTime = 1500 * time.Millisecond
+	// lookupTime is how long connect and discover look for daemons on the
+	// network: long enough for a lost packet on the way to a tailnet
+	// machine to be sent again.
+	lookupTime = 3 * time.Second
+	// tailscaleTimeout bounds asking tailscale for this machine's address.
+	tailscaleTimeout = 2 * time.Second
+	// minIDPrefix is the fewest digits of a server id that name a daemon.
+	minIDPrefix = 6
 )
 
 func newPairCmd() *cobra.Command {
@@ -31,7 +41,11 @@ func newPairCmd() *cobra.Command {
 		Use:   "pair",
 		Short: "Create a one-time code to pair a new device with this daemon",
 		Long: `Run this on the machine running the daemon. On the new device run
-"fleet connect <this host> --code <code>" (or enter the code in the app).`,
+"fleet connect <this host> --code <code>" (or enter the code in the app).
+
+With Tailscale running here, the command it prints names this machine by
+its Tailscale address, which other devices of the tailnet reach from any
+network.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
@@ -47,12 +61,15 @@ func newPairCmd() *cobra.Command {
 				fmt.Fprintf(out, "Server fingerprint: %s\n", fingerprint(r.ServerId))
 				fmt.Fprintln(out, "(the new device must confirm this fingerprint before it sends the code)")
 				fmt.Fprintln(out)
-				target, warn := pairHint()
+				target, note, warn := pairHint(ctx)
 				if warn != "" {
 					fmt.Fprintln(out, "Warning:", warn)
 				}
 				fmt.Fprintf(out, "On the other machine run:\n\n    fleet connect %s --code %s --fingerprint %s\n",
 					target, r.Code, r.ServerId[:min(len(r.ServerId), client.MinFingerprintLen)])
+				if note != "" {
+					fmt.Fprintf(out, "\n%s\n", note)
+				}
 				return nil
 			})
 		},
@@ -66,27 +83,56 @@ func spaced(code string) string {
 	return strings.Join(strings.Split(code, ""), " ")
 }
 
-// pairHint returns the address other machines should use, plus a warning
-// when the local daemon does not accept remote connections.
-func pairHint() (target, warn string) {
+// pairHint returns the address other machines should use and a note on it
+// ("" if it needs none), plus a warning when the local daemon does not
+// accept remote connections.
+func pairHint(ctx context.Context) (target, note, warn string) {
 	if !client.IsLocal(host) {
-		return host, ""
+		return host, "", ""
 	}
-	target, _ = os.Hostname()
-	if target == "" {
-		target = "<this-host>"
+	name, _ := os.Hostname()
+	if name == "" {
+		name = "<this-host>"
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		return target, ""
+		return name, "", ""
 	}
 	if cfg.Listen == "" || cfg.Listen == "off" {
-		return target, `remote connections are disabled (listen in config.toml); start the daemon with --listen`
+		return name, "", `remote connections are disabled (listen in config.toml); start the daemon with --listen`
 	}
-	if _, port, err := net.SplitHostPort(cfg.Listen); err == nil && port != strconv.Itoa(client.DefaultPort) {
-		target = net.JoinHostPort(target, port)
+	ctx, cancel := context.WithTimeout(ctx, tailscaleTimeout)
+	defer cancel()
+	target, note = pairTarget(cfg.Listen, name, discovery.TailnetAddr(ctx))
+	return target, note, ""
+}
+
+// pairTarget picks the address that reaches a daemon listening on listen
+// from the most places: the machine's tailnet address ("" without
+// Tailscale), since its host name often resolves only on its own network
+// ("mac.fritz.box", "mac.local"), else that name. A daemon bound to one
+// address answers only there.
+func pairTarget(listen, name, tailnet string) (target, note string) {
+	bind, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return name, ""
 	}
-	return target, ""
+	at := func(h string) string {
+		if port == strconv.Itoa(client.DefaultPort) {
+			return h
+		}
+		return net.JoinHostPort(h, port)
+	}
+	ip := net.ParseIP(bind)
+	switch {
+	case bind == "" || ip != nil && ip.IsUnspecified():
+		if tailnet != "" {
+			return at(tailnet), "This is the machine's Tailscale address. A device without Tailscale on the same network uses " + at(name) + " instead."
+		}
+	case ip != nil && !ip.IsLoopback():
+		return at(bind), ""
+	}
+	return at(name), ""
 }
 
 func newConnectCmd() *cobra.Command {
@@ -95,8 +141,9 @@ func newConnectCmd() *cobra.Command {
 		Use:   "connect [addr|name] --code XXXX-XXXX [--fingerprint HEX]",
 		Short: "Pair this machine with a remote fleet daemon",
 		Long: `Pairs with a daemon using a code from "fleet pair" on that machine.
-The target is host:port, a host (port 7420), the daemon's name as seen by
-"fleet discover", or omitted to use the only daemon found on the LAN.
+The target is host:port, a host (port 7420), the daemon's name, host name or
+id as seen by "fleet discover" (on the LAN and, with Tailscale running, the
+tailnet), or omitted to use the only daemon found on the LAN.
 
 The server fingerprint shown by "fleet pair" is checked before the code is
 sent: pass it with --fingerprint, or confirm it when asked.`,
@@ -127,6 +174,10 @@ sent: pass it with --fingerprint, or confirm it when asked.`,
 				return err
 			}
 			known, err := pairAny(ctx, addrs, code, name, dev, verify)
+			var noHost *net.DNSError
+			if errors.As(err, &noHost) {
+				return fmt.Errorf("%w\nno daemon of that name on the LAN or the tailnet either: see `fleet discover`, or pass its address", err)
+			}
 			if err != nil {
 				return err
 			}
@@ -153,18 +204,14 @@ sent: pass it with --fingerprint, or confirm it when asked.`,
 
 // resolveConnectTarget turns a connect argument into addresses to try.
 func resolveConnectTarget(ctx context.Context, target string) ([]string, error) {
-	if strings.Contains(target, ":") {
+	if strings.Contains(target, ":") || net.ParseIP(target) != nil {
 		return []string{client.HostPort(target)}, nil
 	}
-	wait := nameLookupTime
 	if target == "" {
-		wait = 2 * time.Second
-	}
-	found, err := discovery.Browse(ctx, wait)
-	if err != nil && target == "" {
-		return nil, fmt.Errorf("LAN discovery failed (%v); pass an address", err)
-	}
-	if target == "" {
+		found, err := discovery.Browse(ctx, lookupTime)
+		if err != nil {
+			return nil, fmt.Errorf("LAN discovery failed (%v); pass an address", err)
+		}
 		switch len(found) {
 		case 0:
 			return nil, errors.New("no fleet daemons found on the LAN; pass an address (host or host:port)")
@@ -178,15 +225,72 @@ func resolveConnectTarget(ctx context.Context, target string) ([]string, error) 
 			return nil, fmt.Errorf("several daemons found (%s); pass a name or address", strings.Join(names, ", "))
 		}
 	}
-	for _, f := range found {
-		if f.Name == target || f.Instance == target || (len(target) >= 6 && strings.HasPrefix(f.ServerID, strings.ToLower(target))) {
-			return foundAddrs(f), nil
-		}
+	// Nothing found, or no network to look on: the name may still resolve.
+	found, _ := discovery.BrowseAll(ctx, lookupTime, webPorts())
+	f, ok, err := matchFound(found, target)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok:
+		return []string{client.HostPort(target)}, nil
+	case f.Port == 0:
+		return nil, fmt.Errorf("%s does not accept paired devices: its daemon runs with listen off", f.Name)
 	}
-	return []string{client.HostPort(target)}, nil
+	return foundAddrs(f), nil
 }
 
+// webPorts are the dashboard ports daemons on the tailnet are looked for on.
+func webPorts() []int {
+	own := ""
+	if cfg, err := config.Load(); err == nil {
+		_, own, _ = net.SplitHostPort(cfg.Web)
+	}
+	return web.Ports(own)
+}
+
+// matchFound picks the daemon target names: by its name, else its host name
+// (whole or its first label), else the start of its server id, in any case.
+func matchFound(found []discovery.Found, target string) (f discovery.Found, ok bool, err error) {
+	target = strings.TrimSuffix(target, ".")
+	for _, match := range []func(discovery.Found) bool{
+		func(f discovery.Found) bool {
+			return strings.EqualFold(f.Name, target) || strings.EqualFold(f.Instance, target)
+		},
+		func(f discovery.Found) bool {
+			short, _, _ := strings.Cut(f.Host, ".")
+			return strings.EqualFold(f.Host, target) || strings.EqualFold(short, target)
+		},
+		func(f discovery.Found) bool {
+			return len(target) >= minIDPrefix && strings.HasPrefix(f.ServerID, strings.ToLower(target))
+		},
+	} {
+		var hits []discovery.Found
+		for _, f := range found {
+			if match(f) {
+				hits = append(hits, f)
+			}
+		}
+		switch len(hits) {
+		case 0:
+			continue
+		case 1:
+			return hits[0], true, nil
+		}
+		names := make([]string, len(hits))
+		for i, f := range hits {
+			names[i] = f.Name + " " + shortID(f.ServerID)
+		}
+		return discovery.Found{}, false, fmt.Errorf("%q names several daemons (%s); pass the id or an address", target, strings.Join(names, ", "))
+	}
+	return discovery.Found{}, false, nil
+}
+
+// foundAddrs lists the addresses to reach f at, none when it takes no
+// paired devices.
 func foundAddrs(f discovery.Found) []string {
+	if f.Port == 0 {
+		return nil
+	}
 	out := make([]string, len(f.Addrs))
 	for i, ip := range f.Addrs {
 		out[i] = net.JoinHostPort(ip, strconv.Itoa(f.Port))
@@ -236,10 +340,10 @@ func newDiscoverCmd() *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "discover",
-		Short: "List fleet daemons on the LAN",
+		Short: "List fleet daemons on the LAN and the tailnet",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			found, err := discovery.Browse(cmd.Context(), timeout)
+			found, err := discovery.BrowseAll(cmd.Context(), timeout, webPorts())
 			if err != nil {
 				return err
 			}
@@ -248,6 +352,9 @@ func newDiscoverCmd() *cobra.Command {
 				fmt.Fprintln(out, "no fleet daemons found")
 				return nil
 			}
+			slices.SortFunc(found, func(a, b discovery.Found) int {
+				return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ServerID, b.ServerID))
+			})
 			store, err := client.OpenServers()
 			if err != nil {
 				return err
@@ -265,7 +372,7 @@ func newDiscoverCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Second, "how long to listen for answers")
+	cmd.Flags().DurationVar(&timeout, "timeout", lookupTime, "how long to listen for answers")
 	return cmd
 }
 

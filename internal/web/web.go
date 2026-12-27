@@ -273,9 +273,9 @@ type Server struct {
 	relay boardRelay
 }
 
-// webPorts are the dashboard ports to look for on the tailnet: this
-// dashboard's own and the default one.
-func webPorts(own string) []int {
+// Ports are the dashboard ports to look for on the tailnet
+// (discovery.BrowseTailnet): own, this dashboard's, and the default one.
+func Ports(own string) []int {
 	_, def, _ := net.SplitHostPort(config.DefaultWeb)
 	var out []int
 	for _, s := range []string{own, def} {
@@ -304,7 +304,7 @@ func New(opts Options) (*Server, error) {
 	}
 	host, port, _ := net.SplitHostPort(opts.Addr)
 	if opts.Browse == nil {
-		ports := webPorts(port)
+		ports := Ports(port)
 		opts.Browse = func(ctx context.Context, timeout time.Duration) ([]discovery.Found, error) {
 			return discovery.BrowseAll(ctx, timeout, ports)
 		}

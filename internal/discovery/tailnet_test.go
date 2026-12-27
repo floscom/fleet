@@ -6,32 +6,69 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"testing"
 )
 
 func TestParseStatus(t *testing.T) {
-	status := `{"BackendState":"Running","Self":{"HostName":"me","TailscaleIPs":["100.0.0.1"],"Online":true},
+	status := `{"BackendState":"Running","Self":{"HostName":"me","TailscaleIPs":["fd7a::9","100.0.0.1"],"Online":true},
 	"Peer":{
 	  "k1":{"HostName":"zerox","DNSName":"zerox.tail.ts.net.","TailscaleIPs":["fd7a::1","100.0.0.2"],"Online":true},
 	  "k2":{"HostName":"air","DNSName":"air.tail.ts.net.","TailscaleIPs":["100.0.0.3"],"Online":false},
 	  "k3":{"HostName":"bare","TailscaleIPs":["100.0.0.4"],"Online":true},
 	  "k4":{"HostName":"noip","DNSName":"noip.tail.ts.net.","Online":true},
 	  "k5":{"HostName":"c6015","DNSName":"c6015.tail.ts.net.","TailscaleIPs":["100.0.0.5"],"Online":false,"Active":true}}}`
+	self, peers := parseStatus([]byte(status))
+	if want := []string{"100.0.0.1", "fd7a::9"}; !reflect.DeepEqual(self, want) {
+		t.Fatalf("self = %v, want %v", self, want)
+	}
 	got := map[string][]string{}
-	for _, p := range parseStatus([]byte(status)) {
+	for _, p := range peers {
 		got[p.Host] = p.Addrs
 	}
 	want := map[string][]string{"zerox.tail.ts.net": {"100.0.0.2", "fd7a::1"}, "bare": {"100.0.0.4"}, "c6015.tail.ts.net": {"100.0.0.5"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if p := parseStatus([]byte(`{"BackendState":"Stopped","Peer":{"k":{"HostName":"x","TailscaleIPs":["100.0.0.2"],"Online":true}}}`)); p != nil {
-		t.Fatalf("stopped tailscale: %v", p)
+	if s, p := parseStatus([]byte(`{"BackendState":"Stopped","Self":{"TailscaleIPs":["100.0.0.1"]},"Peer":{"k":{"HostName":"x","TailscaleIPs":["100.0.0.2"],"Online":true}}}`)); s != nil || p != nil {
+		t.Fatalf("stopped tailscale: %v %v", s, p)
 	}
-	if p := parseStatus([]byte("not json")); p != nil {
-		t.Fatalf("bad json: %v", p)
+	if s, p := parseStatus([]byte("not json")); s != nil || p != nil {
+		t.Fatalf("bad json: %v %v", s, p)
+	}
+}
+
+func TestTailnetAddr(t *testing.T) {
+	bins := tailscaleBins
+	defer func() { tailscaleBins = bins }()
+	dir := t.TempDir()
+	fake := func(name, script string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	up := fake("up", `echo '{"BackendState":"Running","Self":{"TailscaleIPs":["100.0.0.1","fd7a::9"]}}'`)
+	stopped := fake("stopped", `echo '{"BackendState":"Stopped","Self":{"TailscaleIPs":["100.0.0.1"]}}'`)
+	broken := fake("broken", "exit 1")
+	for _, tt := range []struct {
+		bins []string
+		want string
+	}{
+		{[]string{up}, "100.0.0.1"},
+		{[]string{filepath.Join(dir, "none"), broken, up}, "100.0.0.1"},
+		{[]string{stopped}, ""},
+		{[]string{broken}, ""},
+		{nil, ""},
+	} {
+		tailscaleBins = tt.bins
+		if got := TailnetAddr(context.Background()); got != tt.want {
+			t.Errorf("TailnetAddr with %v = %q, want %q", tt.bins, got, tt.want)
+		}
 	}
 }
 

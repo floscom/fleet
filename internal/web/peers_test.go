@@ -369,10 +369,10 @@ func TestHello(t *testing.T) {
 	}
 }
 
-func TestWebPorts(t *testing.T) {
+func TestPorts(t *testing.T) {
 	for own, want := range map[string][]int{"7421": {7421}, "8000": {8000, 7421}, "0": {7421}, "x": {7421}} {
-		if got := webPorts(own); !reflect.DeepEqual(got, want) {
-			t.Errorf("webPorts(%q) = %v, want %v", own, got, want)
+		if got := Ports(own); !reflect.DeepEqual(got, want) {
+			t.Errorf("Ports(%q) = %v, want %v", own, got, want)
 		}
 	}
 }

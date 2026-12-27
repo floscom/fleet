@@ -53,9 +53,9 @@ type tailnetPeer struct {
 func BrowseTailnet(ctx context.Context, timeout time.Duration, webPorts []int) ([]Found, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	peers, err := tailnetPeers(ctx)
-	if err != nil || len(peers) == 0 {
-		return nil, err
+	_, peers := tailnetStatus(ctx)
+	if len(peers) == 0 {
+		return nil, nil
 	}
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -123,9 +123,19 @@ func probe(ctx context.Context, client *http.Client, p tailnetPeer, port int) (F
 	}, true
 }
 
-// tailnetPeers lists the online or active machines of the tailnet, this
-// one aside.
-func tailnetPeers(ctx context.Context) ([]tailnetPeer, error) {
+// TailnetAddr returns this machine's address on its tailnet (IPv4 if it has
+// one), "" without tailscale or when it is not running.
+func TailnetAddr(ctx context.Context) string {
+	self, _ := tailnetStatus(ctx)
+	if len(self) == 0 {
+		return ""
+	}
+	return self[0]
+}
+
+// tailnetStatus returns this machine's addresses on its tailnet (IPv4
+// first) and the other online or active machines there.
+func tailnetStatus(ctx context.Context) (self []string, peers []tailnetPeer) {
 	var out []byte
 	for _, bin := range tailscaleBins {
 		path, err := exec.LookPath(bin)
@@ -140,17 +150,17 @@ func tailnetPeers(ctx context.Context) ([]tailnetPeer, error) {
 		}
 		out = nil // not logged in, daemon down, ...
 	}
-	if out == nil {
-		return nil, nil
-	}
-	return parseStatus(out), nil
+	return parseStatus(out)
 }
 
-// parseStatus reads `tailscale status --json`.
-func parseStatus(b []byte) []tailnetPeer {
+// parseStatus reads `tailscale status --json`: nothing unless it runs.
+func parseStatus(b []byte) (self []string, peers []tailnetPeer) {
 	var st struct {
 		BackendState string
-		Peer         map[string]struct {
+		Self         struct {
+			TailscaleIPs []string
+		}
+		Peer map[string]struct {
 			HostName     string
 			DNSName      string
 			TailscaleIPs []string
@@ -161,9 +171,8 @@ func parseStatus(b []byte) []tailnetPeer {
 		}
 	}
 	if json.Unmarshal(b, &st) != nil || st.BackendState != "Running" {
-		return nil
+		return nil, nil
 	}
-	var out []tailnetPeer
 	for _, p := range st.Peer {
 		addrs := mergeAddrs(nil, p.TailscaleIPs)
 		if !(p.Online || p.Active) || len(addrs) == 0 {
@@ -173,9 +182,9 @@ func parseStatus(b []byte) []tailnetPeer {
 		if host == "" {
 			host = p.HostName
 		}
-		out = append(out, tailnetPeer{Host: host, Addrs: addrs})
+		peers = append(peers, tailnetPeer{Host: host, Addrs: addrs})
 	}
-	return out
+	return mergeAddrs(nil, st.Self.TailscaleIPs), peers
 }
 
 // BrowseAll finds daemons via mDNS and on the tailnet at once (see
