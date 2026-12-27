@@ -3,6 +3,7 @@ package transcript
 import (
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,9 @@ type FleetMessage struct {
 	// one than the receiver's.
 	Machine string
 	Text    string
+	// Task is set for a message from the fleet's board (From names it): the
+	// thread it is about.
+	Task uint32
 	// NoReply: the sender wants no reply.
 	NoReply bool
 	// Failed marks a reply that says the message failed (Text says why).
@@ -46,6 +50,9 @@ func (m FleetMessage) String() string {
 	attr("from", m.From)
 	attr("folder", m.Folder)
 	attr("machine", m.Machine)
+	if m.Task != 0 {
+		attr("task", strconv.FormatUint(uint64(m.Task), 10))
+	}
 	if m.NoReply {
 		attr("no-reply", "true")
 	}
@@ -65,6 +72,10 @@ func (m FleetMessage) note() string {
 	}
 	write := `To write to it, run: fleet msg ` + to + ` "<text>"`
 	switch {
+	case m.Task != 0:
+		n := strconv.FormatUint(uint64(m.Task), 10)
+		return "This message comes from the fleet's board. Nothing you answer now goes back to it: write to its thread with " +
+			`fleet board reply ` + n + ` "<text>" if someone waits for an answer. fleet board read ` + n + " shows the whole thread."
 	case m.ReplyTo != "" && m.Failed:
 		return "Your fleet message " + m.ReplyTo + " to " + m.From + " got no answer: see above."
 	case m.ReplyTo != "":
@@ -119,6 +130,9 @@ func ParseFleetMessage(s string) (FleetMessage, bool) {
 			m.Folder = v
 		case "machine":
 			m.Machine = v
+		case "task":
+			n, _ := strconv.ParseUint(v, 10, 32)
+			m.Task = uint32(n)
 		case "no-reply":
 			m.NoReply = v == "true"
 		case "failed":

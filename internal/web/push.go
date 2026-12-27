@@ -99,6 +99,8 @@ type Notice struct {
 	Tag string `json:"tag"`
 	// Agent is the agent to open when the notification is tapped.
 	Agent string `json:"agent,omitempty"`
+	// Board is the board's task to open instead.
+	Board uint32 `json:"board,omitempty"`
 	// Flag marks a notification about an agent that needs the user: its
 	// icon is the mark with the top line amber.
 	Flag bool `json:"flag,omitempty"`

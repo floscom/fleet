@@ -73,6 +73,7 @@ type daemon struct {
 	docker  *sandbox.Docker
 	agents  *manager
 	tasks   *taskManager
+	board   *boardNode
 	// web is the dashboard's server, nil when it is off: messages to
 	// other machines go through it (bus.go). Set before anything is
 	// served.
@@ -177,6 +178,7 @@ func Run(ctx context.Context, opts Options) error {
 			teams = nil
 		}
 	}
+	d.board = newBoardNode(d)
 	var ws *web.Server
 	wsrc := &webSource{d: d}
 	if webAddr != "off" {
@@ -186,6 +188,7 @@ func Run(ctx context.Context, opts Options) error {
 			PushKeyPath: config.Path("push-key"), PushSubsPath: config.Path("push.json"),
 			LabelsPath: config.Path("machines.json"), GroupsPath: config.Path("groups.json"),
 			Speech: web.Speech{Endpoint: cfg.Speech.Endpoint, Model: cfg.Speech.Model},
+			Board:  d.board,
 		})
 		if err != nil {
 			return err
@@ -297,6 +300,11 @@ func Run(ctx context.Context, opts Options) error {
 	go func() {
 		defer bg.Done()
 		d.tasks.run(ctx)
+	}()
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		d.board.run(ctx)
 	}()
 	if sk != nil {
 		bg.Add(1)

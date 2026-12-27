@@ -824,6 +824,9 @@ func bodyLimit(path string) int64 {
 	if strings.HasPrefix(path, "/api/messages") {
 		return maxMessageBody
 	}
+	if strings.HasPrefix(path, "/api/board") {
+		return maxBoardBody
+	}
 	return maxBody
 }
 

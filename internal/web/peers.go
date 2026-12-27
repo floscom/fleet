@@ -62,6 +62,10 @@ const (
 // errNotJoined means the other daemon does not hold our fleet key.
 var errNotJoined = errors.New("not in this fleet")
 
+// errUnreachable means no address of the other daemon answered: it did not
+// get the request.
+var errUnreachable = errors.New("unreachable")
+
 // ValidKey reports whether key looks like a fleet key (or admin token):
 // 64 lowercase hex digits.
 func ValidKey(key string) bool {
@@ -501,7 +505,7 @@ func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri strin
 	if lastErr == nil {
 		lastErr = errors.New("no address")
 	}
-	return nil, lastErr
+	return nil, fmt.Errorf("%w: %w", errUnreachable, lastErr)
 }
 
 // peerNonce gets a nonce from the dashboard at base. A daemon without a

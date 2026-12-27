@@ -1262,6 +1262,47 @@ transcript with the pull requests, also from transcripts written before
 it looked. A change comes as an `agent_upserted` event; `updated_at_ms`
 stays as it was.
 
+**`BoardRequest{from, op}` → `BoardResponse`** (field 90 of both messages)
+
+- The fleet's board: projects, and threads of messages, some of them
+  tasks, kept by one machine in `board.db` and shared by all. `from` is
+  the asking agent's id (`FLEET_AGENT_ID` in its session), empty for a
+  person. The daemon asked fills in `actor` (what a client sets there is
+  ignored) and passes the request to the machine that keeps the board.
+  `BoardResponse.you` is who it counted as.
+- `op`: `status` (who keeps it, its revision, task counts, the machines
+  with their roots and agents, the blocked tasks), `keep` (this machine
+  keeps the board from now on; refused to agents),
+  `projects`, `edit_project`, `list`, `read`, `post` (a thread, a reply, a
+  task or a plan of tasks), `edit`, `task` (a `BoardAction` on a task) and
+  `wait`. `sync` and `started` are between daemons only.
+- Messages and threads are numbered from one count; a thread's id is its
+  first message's. `read`, `post` with `thread` and `wait` take any
+  message's id for its thread; `task` takes the task's own.
+- `status` with `after_rev`, `task` CLAIM with id 0 and `wait` hold the
+  answer up to `timeout_ms`. Send a request with a long timeout on a
+  connection of its own.
+- `BoardTaskRequest.assign` and `BoardTaskSpec.assign`: `machine:root`,
+  `machine:root/path`, `machine:/absolute/path` (an empty machine is the
+  asker's), an agent's name or id, `agent@machine`, a root's name, `me`,
+  or empty for anyone.
+- Agents hear of it through their queue (`Agent.queue`), typed in as
+  `<fleet-message id="…" from="board" task="<thread>" no-reply="true">`.
+- Between daemons the request goes over the dashboards' link as JSON,
+  signed with the fleet key: `POST /api/board/call` to the board's machine,
+  or, from one that cannot reach it, through the long poll that machine
+  holds there (`POST /api/board/relay`, answers to
+  `/api/board/relay/<call>`). `GET /api/board/keeper` tells who keeps it.
+  Told twice, the machine told last does.
+- Browsers send `POST /api/board` with a `BoardRequest` as JSON (admin
+  only); the WebSocket's `board` message says how the board stands and when
+  to read it again (`rev`).
+- Errors: `NOT_FOUND` (no board yet, no such project, thread, task,
+  machine or agent; nothing to claim); `INVALID_ARGUMENT` (what the
+  message says, among it unread replies on `COMPLETE`);
+  `PERMISSION_DENIED` (another one holds the task, starts too deep, a
+  sandboxed agent); `UNAVAILABLE` (the board's machine is out of reach).
+
 **`SubscribeRequest` → `SubscribeResponse`**, then pushed events. See
 section 12.
 

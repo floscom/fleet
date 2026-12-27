@@ -27,6 +27,10 @@ machines on the same LAN start, watch, stop and type into them.
 - **Agents talk to each other** — `fleet msg ~/code/website "..."` hands
   work to the agent in another folder (or starts one there) and brings its
   answer back, into the asking agent's session or to `--wait`.
+- **A shared board** — projects, tasks and threads the whole fleet sees:
+  agents and people on every machine create, claim, discuss and complete
+  tasks, and a task assigned to a folder on any machine starts an agent
+  there once what it needs is done (`fleet board`).
 - **Git-aware isolation** — each agent gets its own worktree by default, or
   runs pinned in a shared folder; `--clone` spins up a fresh checkout from
   any repo.
@@ -200,6 +204,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet queue add\|ls\|rm\|pause\|resume <agent> ...` | Queue messages for an agent; the daemon sends the next one each time it finishes a turn. |
 | `fleet msg <agent\|folder> <text...> [--wait [--timeout D]] [--new] [--no-reply] [--machine M]` | Send a [message to another agent](#messages-between-agents), or to the agent working in a folder (started for it if none runs), and get its answer back; `--machine` sends it to an agent on another machine of the fleet. For a new agent: `--agent`, `--name`, `--model`, `--effort`, `--pinned`, `--worktree`. |
 | `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
+| `fleet board` / `board read` / `post` / `reply` / `tasks [create\|claim\|complete\|block\|assign\|...]` / `wait` / `machines` / `host [--here]` | The [board](#the-board) the whole fleet shares: projects, threads and tasks (`fleet board --help`). |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
 | `fleet rome link <ticket> [--agent A]` / `fleet rome unlink` (also `fleet tasks link`/`unlink`) | Link a session (the one it runs in, by `FLEET_AGENT_ID`) to a ticket, or unlink it: see [linked sessions](#task-trackers). |
 | `fleet rome end [--agent A] [--source S]` (also `fleet tasks end`) | End a session's agent session in Rome now (the one it runs in, by `FLEET_AGENT_ID`): its open ship asks are withdrawn, its grants stop counting, and it gets no heartbeat until it has new work. fleet does this on its own when the session is no longer needed: see [presence](#task-trackers). |
@@ -207,7 +212,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
 | `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Not from Docker-sandboxed agents yet. |
-| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`), `add` installs it on this machine and `rm` turns it off there. |
+| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`, `fleet-board`), `add` installs it on this machine and `rm` turns it off there. |
 | `fleet team [ls]` / `team create <hub> <name>` / `team invite` / `team join <invite>` / `team publish <skill>` / `team subscribe <member>/<skill\|*>` / ... | Share skills with other people's fleets in a [team](#teams): members, invites, publishing, subscriptions, pins (`fleet team --help`). |
 | `fleet hub [--autocert DOMAIN \| --listen ADDR]` / `hub code` | Run a [team hub](#running-a-team-hub), or print a one-time team creation code from it. |
 | `fleet sandbox build [--pull] [--tag T]` / `sandbox dockerfile` | Build the Docker image sandboxed agents run in (on the server) / print its Dockerfile. |
@@ -324,6 +329,70 @@ fleet msg claude-auditshield-website-1 "Which API version does the site call?" -
   of its turns and keep a transcript fleet can read (Claude Code, Codex,
   Gemini CLI). Each daemon keeps the last 500 messages, for 7 days.
 
+### The board
+
+One board for the whole fleet: projects with threads, some of them tasks,
+that every agent and person on every machine reads and writes. One machine
+keeps it, in an SQLite file (`~/.fleet/board.db`). Choose one that is
+always on, once:
+
+```sh
+fleet board host --here         # or Board in the dashboard › Keep it on ...
+```
+
+The others find it by themselves. From then on `fleet board` does the same
+everywhere:
+
+```sh
+fleet board machines                                              # where tasks can go
+fleet board tasks create shop "Add yearly prices to /v2/plans" --for s3:api
+fleet board tasks create shop "Show them on /pricing" --for :website --needs 1
+fleet board tasks                                                 # what is open, and who has it
+fleet board read 1                                                # a task with its thread
+fleet board reply 1 "In cents, please"
+fleet board tasks claim 1                                         # or: claim --ready shop
+fleet board tasks complete 1 "Done on branch fleet/task-1"
+```
+
+- **A task** is *ready*, *claimed*, *blocked* on a question, or *waiting*
+  for the tasks it needs, and ends *completed*, *failed* or *canceled*.
+  One agent or person holds it at a time. What an agent holds goes back
+  when its session ends, or when its machine has been away for 30 minutes.
+- **Assigned to a root** (`--for machine:root`, `:root` for this machine,
+  or a folder), fleet starts an agent there as soon as the task is ready,
+  in a worktree of its own, and gives it the task with its thread;
+  `--agent`, `--model` and `--effort` choose which, `--no-start` leaves the
+  task for an agent that works there. A machine runs at most four such
+  agents at once (`[board] max_agents`); the next tasks wait their turn.
+  An agent started for a task is closed once the task is finished and it
+  has been idle for an hour (`close_after`); chat and worktree stay.
+- **Assigned to an agent** (`--for claude-api-1`, `claude-api-1@s3`), that
+  agent is told.
+- **Agents are told** what concerns them, in their session once they are
+  done with their turn: replies on a task they hold or made, its outcome
+  or question, answers, `@name` in any thread. `complete` shows an agent
+  replies it has not read yet before it lets the task end.
+- **Questions reach you.** `fleet board tasks block 1 "Net or gross?"` puts
+  the task under *Needs an answer* on the dashboard and sends a push
+  notification; for a task another agent made, only when that one has not
+  answered within 5 minutes. Your answer goes into the session and the
+  task goes on.
+- **A plan at once.** `fleet board tasks create shop --file plan.json` makes
+  several tasks that need each other (`fleet board tasks create --help`).
+- The [built-in skill](#built-in-skills) `fleet-board` tells agents when to
+  use the board and how to write tasks and results.
+- A machine the board's machine cannot be reached from still takes part, as
+  long as that one reaches it: it then fetches the requests from there.
+  Every machine needs its dashboard on the network and the fleet key
+  (`fleet start --join`). While the board's machine is away, nothing can be
+  read or written.
+- To move the board, stop fleet on the old machine, copy `board.db` to the
+  new one and run `fleet board host --here --force` there. Without the copy
+  the new one starts empty. `board.db` is the only copy: include it in your
+  backups.
+- Everybody with the fleet key reads all of it: no secrets on the board.
+  Agents in Docker sandboxes can't use it.
+
 ### Docker sandbox
 
 `--docker` (or `--sandbox docker`, or `default = "docker"` under
@@ -396,6 +465,8 @@ Everything lives in `FLEET_HOME` (default `~/.fleet`, mode 0700):
 | `worktrees/` | git worktrees created for agents |
 | `clones/` | repositories cloned for agents (`--clone`) |
 | `sandbox/` | default `[sandbox] dir`: worktrees, clones, state and home of sandboxed agents |
+| `board.json` | which machine keeps the fleet's [board](#the-board) |
+| `board.db` | the board, on the machine that keeps it (0600) |
 | `skills/` | [skills shared](#shared-skills) with the fleet, linked into each agent CLI's skills folder |
 | `skills.json` | what this machine knows of each shared skill: content hash, version, deletions |
 
@@ -466,6 +537,12 @@ docker = "docker"                # the docker CLI
 [limits]
 auto_resume = true               # resume them once the limit resets (default true)
 message = "continue"             # what is typed into the session to resume it
+
+# What this machine does for the fleet's board (see "The board"). Every key
+# is optional.
+[board]
+max_agents = 4                   # agents running at once for tasks assigned to roots here
+close_after = "1h"               # close one this long after its task is finished; "off" never
 
 # Speech to text behind the dashboard's microphone button (see "Speech
 # input"). Without it the button uses another machine of the fleet that has it.
@@ -713,6 +790,9 @@ from the link; the same key unlocks every machine in the fleet, no
   limits are used (polled from the provider at most every 45s), plus OS,
   CPU, memory, swap, disk and load, with a meter that turns amber/red near
   capacity.
+- **Work with the board** — the fleet's [tasks and threads](#the-board) as
+  lists: what needs an answer, what is worked on, ready or waiting. Open
+  one to answer, comment, assign it to a folder of any machine, or end it.
 - **Jump to other fleets** — every other machine on Devices links to its
   own dashboard, which has its own admin token (unlock it there too).
 
@@ -750,7 +830,8 @@ Changes apply at once, rewrite `config.toml`, and show up in the CLI
 
 *Push notifications on this device* (Settings) subscribes the browser to
 Web Push: the daemon sends one when an agent needs input, is done (idle
-20s, no background runs) or fails, and tapping it opens that session.
+20s, no background runs) or fails, and tapping it opens that session. A
+task on the [board](#the-board) that waits for your answer sends one too.
 A [snoozed](#sessions-in-the-browser) session sends none until its time is up.
 Works in Safari (macOS 13+, iOS/iPadOS 16.4+ once added to Home Screen),
 Chrome, Edge and Firefox — no Apple developer account or relay, the daemon
@@ -1080,8 +1161,9 @@ fleet skill rm deploy                          # deleted on every machine
 
 #### Built-in skills
 
-Some skills come with fleet: for now `fleet-handover`, how agents hand
-work to each other with `fleet msg` and `fleet cp`. Each daemon writes its
+Some skills come with fleet: `fleet-handover`, how agents hand work to
+each other with `fleet msg` and `fleet cp`, and `fleet-board`, how they
+use the [board](#the-board). Each daemon writes its
 own release's copy into `~/.fleet/builtin-skills` when it starts and links
 it into the agent CLIs' skills folders like a shared skill, so it always
 matches the fleet running there; they are not sent between machines.

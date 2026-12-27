@@ -87,6 +87,9 @@ message ClientMessage {
     WaitMessageRequest wait_message = 47;
     ListMessagesRequest list_messages = 48;
 
+    // The fleet's board of projects and tasks (fleet board)
+    BoardRequest board = 90;
+
     // Terminal streaming
     AttachRequest attach = 40;
     TerminalInput terminal_input = 41;
@@ -153,6 +156,8 @@ message ServerMessage {
     SendMessageResponse send_message = 46;
     WaitMessageResponse wait_message = 47;
     ListMessagesResponse list_messages = 48;
+
+    BoardResponse board = 90;
 
     AttachResponse attach = 40;
     // Pushed while attached (id 0).
@@ -1418,6 +1423,388 @@ message ListMessagesRequest {
 }
 message ListMessagesResponse {
   repeated BusMessage messages = 1;
+}
+
+// ---------------------------------------------------------------------------
+// The board (fleet board)
+// ---------------------------------------------------------------------------
+
+// The fleet's board: projects with threads in them, each a message with
+// its replies, some of them tasks agents claim, work on and complete. One
+// machine of the fleet keeps it (~/.fleet/board.db); every daemon takes
+// BoardRequests and passes them on to that one, so all agents and people
+// of the fleet share it. A request that waits (its timeout_ms) is answered
+// out of order, like WaitMessageRequest.
+message BoardRequest {
+  // The agent that asks, by id (FLEET_AGENT_ID in its session); empty for
+  // a person.
+  string from = 1;
+  // Who asks. The daemon that takes the request fills it in for the one
+  // that keeps the board; what a client sets is ignored.
+  BoardActor actor = 2;
+  oneof op {
+    BoardStatusRequest status = 10;
+    KeepBoardRequest keep = 11;
+    ListBoardProjectsRequest projects = 12;
+    EditBoardProjectRequest edit_project = 13;
+    ListBoardThreadsRequest list = 14;
+    ReadBoardThreadRequest read = 15;
+    PostBoardRequest post = 16;
+    EditBoardMessageRequest edit = 17;
+    BoardTaskRequest task = 18;
+    WaitBoardRequest wait = 19;
+    // Between daemons only.
+    SyncBoardRequest sync = 20;
+    BoardStartedRequest started = 21;
+  }
+}
+
+// What a request brings; which fields are set depends on it.
+message BoardResponse {
+  // status, keep, sync.
+  BoardStatus status = 1;
+  // projects, edit_project.
+  repeated BoardProject projects = 2;
+  // list; read: the one thread, with its messages; post, edit, task: the
+  // threads made or changed, post with the new message in it.
+  repeated BoardThread threads = 3;
+  // wait: what came, oldest first; none when the time passed.
+  repeated BoardMessage messages = 4;
+  // list: more threads match.
+  bool more = 5;
+  // sync.
+  BoardWork work = 6;
+  // Who the request counted as.
+  BoardActor you = 7;
+}
+
+// Someone who writes on the board: an agent, or a person (agent_id "").
+message BoardActor {
+  string agent_id = 1;
+  // The agent's name, or the person's user name on the machine.
+  string name = 2;
+  // The machine it works on: its server id and name.
+  string machine_id = 3;
+  string machine = 4;
+  // The agent's root and folder (absolute), its agent CLI, and how deep it
+  // was started for messages.
+  string root = 5;
+  string folder = 6;
+  string adapter = 7;
+  int32 depth = 8;
+}
+
+message BoardStatusRequest {
+  // Answer once the board changed after this revision (BoardStatus.rev),
+  // or timeout_ms passed; 0 answers at once.
+  uint32 after_rev = 1;
+  uint32 timeout_ms = 2;
+}
+message BoardStatus {
+  // The machine that keeps the board: its server id and name; empty when
+  // none does yet.
+  string keeper_id = 1;
+  string keeper = 2;
+  // The daemon asked keeps it itself.
+  bool here = 3;
+  // Why the board cannot be reached, "" when it can.
+  string error = 4;
+  // Counts up with every change on the board.
+  uint32 rev = 5;
+  // The newest message's id.
+  uint32 last = 6;
+  // How many tasks are in each state.
+  map<string, uint32> tasks = 7;
+  // The machines that take part, by name (not in sync's answer).
+  repeated BoardMachine machines = 8;
+  // The tasks that wait for a person's or their creator's answer.
+  repeated BoardThread blocked = 9;
+}
+// A machine that takes part in the board: tasks can be assigned to its
+// roots and agents.
+message BoardMachine {
+  string id = 1;
+  string name = 2;
+  int64 seen_at_ms = 3;
+  bool online = 4;
+  repeated Root roots = 5;
+  repeated BoardActor agents = 6;
+  // How many agents it runs at once for tasks assigned to its roots.
+  uint32 max_agents = 7;
+}
+
+// Keeps the board on the machine asked from now on, a new one unless it
+// kept one before.
+message KeepBoardRequest {
+  // Even if another machine keeps one. The other machines of the fleet
+  // follow the one that was told last.
+  bool force = 1;
+}
+
+message BoardProject {
+  // Lowercase letters, digits, ".", "_" and "-", in parts split by "/".
+  string name = 1;
+  string about = 2;
+  bool archived = 3;
+  int64 created_at_ms = 4;
+  // Its open tasks and its threads that are no tasks.
+  uint32 open_tasks = 5;
+  uint32 threads = 6;
+  int64 updated_at_ms = 7;
+}
+message ListBoardProjectsRequest {
+  // Archived ones too.
+  bool archived = 1;
+}
+// Makes a project, or changes one. The first post in a project makes it
+// as well.
+message EditBoardProjectRequest {
+  string name = 1;
+  optional string about = 2;
+  // Archived projects are left out of the lists; a new post brings one
+  // back.
+  optional bool archived = 3;
+}
+
+// A message on the board, or something that happened to a task.
+message BoardMessage {
+  uint32 id = 1;
+  // The thread it is in: the id of its first message.
+  uint32 thread = 2;
+  string project = 3;
+  // "post", or what happened to the task: "claimed", "released",
+  // "completed", "failed", "blocked", "unblocked", "reopened", "canceled",
+  // "assigned", "needs", "ready", "started", "start_failed", "task"; text
+  // says more.
+  string kind = 4;
+  BoardActor author = 5;
+  string text = 6;
+  int64 created_at_ms = 7;
+  int64 edited_at_ms = 8;
+}
+
+message BoardThread {
+  uint32 id = 1;
+  string project = 2;
+  BoardActor author = 3;
+  // Its first message. In lists cut to 2000 characters (clipped).
+  string text = 4;
+  bool clipped = 5;
+  int64 created_at_ms = 6;
+  int64 edited_at_ms = 7;
+  int64 updated_at_ms = 8;
+  // How many posts answer it.
+  uint32 replies = 9;
+  // Unset for a thread that is no task.
+  BoardTask task = 10;
+  // Everything after its first message, oldest first (only in read and
+  // post); earlier says older ones were left out.
+  repeated BoardMessage messages = 11;
+  bool earlier = 12;
+}
+
+enum BoardTaskState {
+  BOARD_TASK_STATE_UNSPECIFIED = 0;
+  // Waits for tasks it needs.
+  BOARD_TASK_STATE_WAITING = 1;
+  // Can be claimed.
+  BOARD_TASK_STATE_READY = 2;
+  // Someone works on it.
+  BOARD_TASK_STATE_CLAIMED = 3;
+  // Waits for an answer; detail is the question.
+  BOARD_TASK_STATE_BLOCKED = 4;
+  // Done; detail is the result.
+  BOARD_TASK_STATE_COMPLETED = 5;
+  // Given up; detail is why.
+  BOARD_TASK_STATE_FAILED = 6;
+  BOARD_TASK_STATE_CANCELED = 7;
+}
+
+message BoardTask {
+  BoardTaskState state = 1;
+  string detail = 2;
+  // Who works on it (claimed, blocked) or finished it. An agent's claim
+  // lasts until its session ends.
+  BoardActor holder = 3;
+  int64 claimed_at_ms = 4;
+  int64 done_at_ms = 5;
+  // The root or agent it is kept for; unset: anyone may claim it.
+  BoardTarget assignee = 6;
+  // The tasks it waits for, and those of them not completed yet.
+  repeated uint32 needs = 7;
+  repeated uint32 open_needs = 8;
+  // Assigned to a root: whether fleet starts an agent there for it, and
+  // where that stands.
+  BoardStart start = 9;
+  string start_detail = 10;
+}
+
+// Where a task goes: a root on a machine (path in it, "" or "." for the
+// root itself; folder is absolute), or an agent.
+message BoardTarget {
+  string machine_id = 1;
+  string machine = 2;
+  string root = 3;
+  string path = 4;
+  string folder = 5;
+  string agent_id = 6;
+  string agent = 7;
+}
+
+// How fleet starts an agent for a task assigned to a root.
+message BoardStart {
+  // Start none: an agent working there claims it.
+  bool hold = 1;
+  // The agent CLI (default: the assigning agent's, else claude), its model
+  // and effort.
+  string adapter = 2;
+  string model = 3;
+  string effort = 4;
+  // Set by the board: how deep who assigned it was started for messages,
+  // -1 for a person. Agents started for tasks count as started for
+  // messages: only so many starts deep (daemon/bus.go).
+  int32 depth = 5;
+}
+
+message ListBoardThreadsRequest {
+  // A project, or with a trailing "/" every project under it; empty: all
+  // that are not archived.
+  string project = 1;
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_TASKS = 1;
+    // Threads that are no tasks.
+    KIND_THREADS = 2;
+  }
+  // Unset: both, the newest activity first. Tasks come oldest first, but
+  // finished ones the last finished first.
+  Kind kind = 2;
+  // Only tasks in these states.
+  repeated BoardTaskState states = 3;
+  // Only tasks this one holds or that are kept for it: an agent's name,
+  // agent@machine, machine:root, or "me".
+  string for = 4;
+  // Only threads with this text in one of their messages.
+  string text = 5;
+  // At most this many; 0: 50, at most 500.
+  uint32 limit = 6;
+}
+
+message ReadBoardThreadRequest {
+  // The id of any message in the thread.
+  uint32 id = 1;
+  // Only what came after this message.
+  uint32 after = 2;
+}
+
+// Writes on the board: a new thread in project, or with thread a reply.
+message PostBoardRequest {
+  string project = 1;
+  // The id of any message in the thread.
+  uint32 thread = 2;
+  string text = 3;
+  // Makes the new thread a task (its text and key are ignored); with
+  // thread, makes a task of that one, as it is.
+  BoardTaskSpec task = 4;
+  // Makes several tasks in project at once, or none on an error.
+  repeated BoardTaskSpec plan = 5;
+}
+message BoardTaskSpec {
+  // A name for it in the plan, for other tasks' needs.
+  string key = 1;
+  string text = 2;
+  // Tasks to complete first: ids, or keys of the plan.
+  repeated string needs = 3;
+  // Who it is kept for (BoardTaskRequest.assign).
+  string assign = 4;
+  BoardStart start = 5;
+  // Claim it at once.
+  bool claim = 6;
+}
+
+message EditBoardMessageRequest {
+  uint32 id = 1;
+  string text = 2;
+}
+
+enum BoardAction {
+  BOARD_ACTION_UNSPECIFIED = 0;
+  BOARD_ACTION_CLAIM = 1;
+  BOARD_ACTION_RELEASE = 2;
+  BOARD_ACTION_COMPLETE = 3;
+  BOARD_ACTION_FAIL = 4;
+  BOARD_ACTION_BLOCK = 5;
+  BOARD_ACTION_UNBLOCK = 6;
+  BOARD_ACTION_REOPEN = 7;
+  BOARD_ACTION_CANCEL = 8;
+  BOARD_ACTION_ASSIGN = 9;
+  BOARD_ACTION_NEEDS = 10;
+}
+
+// Changes a task. What another agent holds, only that agent, the task's
+// creator and people change.
+message BoardTaskRequest {
+  // 0 with CLAIM: the oldest ready task the asker may claim, in project if
+  // set (as in ListBoardThreadsRequest), waiting up to timeout_ms for one;
+  // NOT_FOUND when there is none.
+  uint32 id = 1;
+  BoardAction action = 2;
+  // The result, the reason, the question, or the answer.
+  string text = 3;
+  // ASSIGN: "machine:root", "machine:root/path", "machine:/absolute/path"
+  // (":..." on the asker's machine), "agent", "agent@machine", or a root's
+  // name; empty: back to anyone.
+  string assign = 4;
+  BoardStart start = 5;
+  // NEEDS: what it waits for, in place of what it waited for.
+  repeated uint32 needs = 6;
+  string project = 7;
+  uint32 timeout_ms = 8;
+}
+
+// Waits for messages (and what happens to tasks) by others, after a
+// message, in a project or a thread.
+message WaitBoardRequest {
+  // 0: from now on.
+  uint32 after = 1;
+  string project = 2;
+  uint32 thread = 3;
+  // The asker's own too.
+  bool own = 4;
+  uint32 timeout_ms = 5;
+}
+
+// A daemon tells the one that keeps the board what runs on its machine,
+// and takes the work the board has for it. It answers at once when there
+// is some or the board changed after after_rev, else after timeout_ms.
+message SyncBoardRequest {
+  BoardMachine machine = 1;
+  uint32 after_rev = 2;
+  uint32 timeout_ms = 3;
+  // The news (BoardWork.news) that reached their agents, or that found
+  // them gone.
+  repeated uint32 told = 4;
+}
+message BoardWork {
+  repeated BoardNews news = 1;
+  // Tasks to start an agent for; each is answered with a
+  // BoardStartedRequest.
+  repeated BoardThread starts = 2;
+}
+// News on a task for an agent's session.
+message BoardNews {
+  uint32 id = 1;
+  string agent_id = 2;
+  uint32 thread = 3;
+  string text = 4;
+  // The post it tells of, 0 for news of something else.
+  uint32 message = 5;
+}
+message BoardStartedRequest {
+  uint32 id = 1;
+  // The agent started for the task, or why none was.
+  BoardActor agent = 2;
+  string error = 3;
 }
 
 // Reads, fetches, pulls or pushes an agent's checkout with git on the

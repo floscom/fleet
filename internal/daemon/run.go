@@ -71,6 +71,8 @@ type launchExtra struct {
 	// its agentRec.Depth (bus.go).
 	startedBy string
 	depth     int
+	// board is its agentRec.BoardTask.
+	board uint32
 }
 
 // run validates a RunAgentRequest, reserves the agent in the registry, then
@@ -204,7 +206,7 @@ func (m *manager) runWith(ctx context.Context, req *fleetv1.RunAgentRequest, x l
 		TmuxSession: tmux.SessionName(id), busy: true,
 		Sandbox: sb, CloneURL: cloneURL,
 		Model: req.GetModel(), Effort: req.GetEffort(),
-		Task: x.task, StartedBy: x.startedBy, Depth: x.depth,
+		Task: x.task, StartedBy: x.startedBy, Depth: x.depth, BoardTask: x.board,
 		Secrets: addSecretNames(nil, req.GetSecrets()),
 	}
 	if sb == sandboxDocker {
@@ -335,7 +337,7 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 	caps := ad.Capabilities()
 	if caps.Instructions && !sandboxed {
 		// A sandboxed agent cannot reach the daemon to send messages.
-		instructions = strings.TrimSpace(instructions + "\n\n" + busNote(a.Name))
+		instructions = strings.TrimSpace(instructions + "\n\n" + busNote(a.Name, m.d.board != nil && m.d.board.Keeper().ID != ""))
 	}
 	if text := secretText(req.GetSecrets(), secrets); text != "" {
 		// With the message, as when shared later; the system prompt only

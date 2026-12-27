@@ -323,6 +323,10 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("GET /api/workflows", s.apiWorkflows)
 	admin.HandleFunc("POST /api/messages", s.apiReceiveMessage)
 	admin.HandleFunc("POST /api/messages/{id}/state", s.apiMessageState)
+	admin.HandleFunc("GET /api/board/keeper", s.apiBoardKeeper)
+	admin.HandleFunc("POST /api/board/call", s.apiBoardCall)
+	admin.HandleFunc("POST /api/board/relay", s.apiBoardRelay)
+	admin.HandleFunc("POST /api/board/relay/{id}", s.apiBoardAnswer)
 	admin.HandleFunc("GET /api/agents/{id}/workflows", s.apiAgentWorkflows)
 	admin.HandleFunc("GET /api/agents/{id}/workflows/{run}/agents/{sub}/chat", s.apiWorkflowChat)
 	admin.HandleFunc("GET /api/agents/{id}/workflows/{run}/agents/{sub}/image", s.apiWorkflowImage)
@@ -336,6 +340,7 @@ func (s *Server) apiHandler() http.Handler {
 	browser.HandleFunc("GET /api/peers", s.apiPeers)
 	browser.HandleFunc("POST /api/send", s.apiSend)
 	browser.HandleFunc("POST /api/links", s.apiLink)
+	browser.HandleFunc("POST /api/board", s.apiBoard)
 	s.teamRoutes(browser)
 	browser.Handle("/", admin)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

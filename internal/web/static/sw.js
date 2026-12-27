@@ -2,7 +2,7 @@
 // without waiting for the network, keeps the transcript images it showed,
 // takes what other apps share with fleet (manifest share_target), shows the
 // daemon's push notifications (see push.go) with the app badge, and opens
-// the agent a notification is about.
+// the agent or the task on the board a notification is about.
 'use strict';
 
 // The daemon serves this file with the version of its static files
@@ -116,15 +116,16 @@ self.addEventListener('push', (ev) => {
       // An agent that needs you: the mark with its top line amber.
       icon: n.flag ? '/icon-flag-192.png' : '/icon-192.png',
       timestamp: Date.now(),
-      data: { agent: n.agent || '' },
+      data: { agent: n.agent || '', board: n.board || 0 },
     });
   })());
 });
 
-// A tap focuses an open dashboard and has it show the agent, or opens one.
+// A tap focuses an open dashboard and has it show the agent or the task,
+// or opens one.
 self.addEventListener('notificationclick', (ev) => {
   ev.notification.close();
-  const agent = (ev.notification.data && ev.notification.data.agent) || '';
+  const { agent = '', board = 0 } = ev.notification.data || {};
   ev.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) {
@@ -132,8 +133,9 @@ self.addEventListener('notificationclick', (ev) => {
       if (!('focus' in w) || w.frameType === 'nested') continue;
       await w.focus();
       if (agent) w.postMessage({ type: 'openAgent', agent });
+      else if (board) w.postMessage({ type: 'openBoard', board });
       return;
     }
-    await self.clients.openWindow(agent ? '/?agent=' + encodeURIComponent(agent) : '/');
+    await self.clients.openWindow(agent ? '/?agent=' + encodeURIComponent(agent) : board ? '/#/board/' + board : '/');
   })());
 });

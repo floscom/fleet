@@ -19,6 +19,8 @@
 //	skills/            skills shared with the fleet, linked into each agent CLI (package skills)
 //	skills.json        what is known of each shared skill, deleted ones included
 //	tasks.json         where each task source's polling stands, tickets waiting (package tasks)
+//	board.json         which machine keeps the fleet's board
+//	board.db           the board, on the machine that keeps it (0600, package board)
 //	teams/<team id>/   a team this daemon created or joined (package gateway, 0700):
 //	  member-key.json  this fleet's member key in the team (0600)
 //	  state.json       trusted roster, team keys, invite secrets, subscriptions (0600)
@@ -86,6 +88,8 @@ type Config struct {
 	// Speech is the speech-to-text service behind the dashboard's
 	// microphone button ([speech]).
 	Speech SpeechConfig `toml:"speech,omitempty"`
+	// Board is what this machine does for the fleet's board ([board]).
+	Board BoardConfig `toml:"board,omitempty"`
 }
 
 // SpeechConfig is the [speech] table: a speech-to-text service with
@@ -313,6 +317,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config.toml: [sandbox] default must be \"none\" or \"docker\", not %q", c.Sandbox.Default)
 	}
 	if err := c.checkTasks(); err != nil {
+		return nil, fmt.Errorf("config.toml: %w", err)
+	}
+	if err := c.Board.check(); err != nil {
 		return nil, fmt.Errorf("config.toml: %w", err)
 	}
 	c.applyDefaults()

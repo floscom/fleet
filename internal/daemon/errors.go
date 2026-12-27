@@ -22,6 +22,9 @@ func errf(code fleetv1.ErrorCode, format string, args ...any) error {
 
 // errorCode maps err to its protocol code; unknown errors are INTERNAL.
 func errorCode(err error) (fleetv1.ErrorCode, string) {
+	if err == nil {
+		return fleetv1.ErrorCode_ERROR_CODE_UNSPECIFIED, ""
+	}
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae.code, ae.msg

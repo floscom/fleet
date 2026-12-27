@@ -121,6 +121,8 @@ type agentRec struct {
 	// started.
 	StartedBy string `json:"started_by,omitempty"`
 	Depth     int    `json:"depth,omitempty"`
+	// BoardTask is the task of the board it was started for (board.go).
+	BoardTask uint32 `json:"board_task,omitempty"`
 
 	// limit is the usage limit that stopped the agent (limits.go).
 	limit *fleetv1.UsageLimit

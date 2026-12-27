@@ -43,6 +43,7 @@
     peerRoots: new Map(), // server id of another fleet -> its roots, for Devices
     peerWork: new Map(), // server id of another fleet -> its work folder
     labels: {}, // server id -> {name, star}: what this dashboard calls a machine, and whether it is starred
+    board: null, // the fleet's board in short (BoardView in web/board.go), null until the daemon said
     groups: [], // the folder groups, in their order: [{id, name, color, folders: [{machine, path}]}] (see groupOf)
     snapshotDone: false,
     unseen: null, // ids of the agents shown that the coming snapshot has not named yet (see resetState)
@@ -53,8 +54,9 @@
 
   // What the page shows, and choices kept in this browser.
   const U = {
-    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions'
+    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions', 'board'
     key: '', // agent key of the session shown
+    thread: 0, // the task or thread of the board shown, 0 for its lists
     groupBy: load('fleet.groupBy', 'folder'),
     collapsed: new Set(load('fleet.collapsed', [])),
     q: '', // the session search
@@ -569,13 +571,14 @@
   // --------------------------------------------------------------- routes
   //
   // The address names the view: #/ (phones: the session list; desktops: a
-  // new session), #/new, #/devices, #/teams, #/prs, #/permissions and
-  // #/s/<agent key>. A `fleet web`
+  // new session), #/new, #/devices, #/teams, #/prs, #/permissions, #/board,
+  // #/board/<task or thread> and #/s/<agent key>. A `fleet web`
   // link's #token=... is taken before (takeLinkToken).
 
   function parseRoute() {
-    const m = /^#\/(s|new|devices|teams|prs|permissions)(?:\/(.+))?$/.exec(location.hash);
+    const m = /^#\/(s|new|devices|teams|prs|permissions|board)(?:\/(.+))?$/.exec(location.hash);
     if (!m) return { view: 'home', key: '' };
+    if (m[1] === 'board') return { view: 'board', key: '', thread: parseInt(m[2], 10) || 0 };
     if (m[1] === 's') {
       let key = '';
       try {
@@ -608,7 +611,7 @@
       history.replaceState(null, '', location.pathname + location.search + keyHash(U.key));
       return PANE.go(hash);
     }
-    const changed = r.view !== U.view || r.key !== U.key;
+    const changed = r.view !== U.view || r.key !== U.key || (r.thread || 0) !== U.thread;
     const wasChat = U.view === 'chat';
     // The session on the right opened on the left: the two swap.
     if (r.key && r.key === split.key) setSplit(wasChat && U.key !== r.key ? U.key : '');
@@ -619,6 +622,7 @@
     }
     U.view = r.view;
     U.key = r.key;
+    U.thread = r.thread || 0;
     if (changed) {
       closeMenu(false);
       closeAt();
@@ -633,9 +637,11 @@
     renderSideFoot();
     renderPRNav();
     renderPermNav();
+    renderBoardNav();
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
+    if (changed && U.view === 'board') loadBoard();
     if (U.view === 'prs') autoRefreshPulls();
     if (changed && U.view !== 'home' && small()) $('main').focus({ preventScroll: true });
   }
@@ -678,6 +684,7 @@
     if (U.view === 'teams') return renderTeams();
     if (U.view === 'prs') return renderPulls();
     if (U.view === 'permissions') return renderPerms();
+    if (U.view === 'board') return renderBoard();
     // Phones: the list is the screen; whatever main showed slides away.
     if (U.view === 'home' && small()) return;
     if (!admin) return lockedView(main);
@@ -922,6 +929,8 @@
     return h('div', 'side-tools',
       h('a', { id: 'new-btn', class: 'new-btn not-phone', href: '#/new', title: 'Start a session (N)' }, icon('plus'), 'New session', h('kbd', null, 'N')),
       h('a', { id: 'pr-nav', class: 'nav-link not-phone', href: '#/prs', title: 'Pull requests' }, icon('pr'), h('span', 'grow', 'Pull requests'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+      h('a', { id: 'board-nav', class: 'nav-link not-phone', href: '#/board', title: 'Board' }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+      h('a', { id: 'board-nav-phone', class: 'nav-link on-phone', href: '#/board', hidden: true }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' }), icon('chevron-right', 'i-sm')),
       h('a', { id: 'perm-nav', class: 'nav-link not-phone', href: '#/permissions', title: 'Permissions' }, icon('shield'), h('span', 'grow', 'Permissions'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
@@ -3619,6 +3628,556 @@
       btn.disabled = false;
       toast(`Could not resume: ${e.message}`, 'error');
     }
+  }
+
+  // -------------------------------------------------------------- the board
+  //
+  // #/board: the tasks and threads the whole fleet shares, kept by one of
+  // its machines (internal/board), as lists: what needs an answer, what is
+  // worked on, what is ready, what waits for other tasks, the threads, and
+  // what is finished (folded). #/board/<id> is one of them with its thread.
+  //
+  // The daemon says in short how the board is and when it changed (the
+  // "board" message, S.board); the page reads the rest over POST
+  // /api/board, a BoardRequest (fleet.proto) as JSON, for the admin.
+
+  const BOARD_OPEN = ['BLOCKED', 'CLAIMED', 'READY', 'WAITING'];
+  const BOARD_DONE = ['COMPLETED', 'FAILED', 'CANCELED'];
+  const BOARD_DONE_MAX = 100;
+  const BOARD_WAIT_MS = 700; // between two reads while the board keeps changing
+  const BD = {
+    lists: null, // {tasks, talk, projects} as read last
+    done: null, // the finished tasks, once their section was opened
+    doneOpen: false,
+    project: load('fleet.boardProject', ''), // the project shown, '' all
+    error: '', // why the lists could not be read
+    rev: -1, // the board's revision they were read at
+    loading: false,
+    again: false, // it changed while it was read
+    timer: 0,
+    top: 0, // how far the lists were scrolled, for the way back
+    threads: new Map(), // id -> {data (thread), error}
+    drafts: new Map(), // 'say ' or 'ask ' and the thread's id -> what is typed there
+    machines: [], // the machines that take part, with their roots and agents
+  };
+
+  const boardOp = (op) => api('POST', '/api/board', op);
+  const boardStates = (names) => names.map((s) => 'BOARD_TASK_STATE_' + s);
+  const taskState = (k) => (k.state || '').replace('BOARD_TASK_STATE_', '').toLowerCase();
+
+  // boardTitle is a thread's first line without Markdown's signs.
+  function boardTitle(th) {
+    const line = (th.text || '').split('\n').find((l) => l.trim()) || '';
+    return line.trim().replace(/^#+\s*/, '').replace(/[*_`]{1,3}([^*_`]+)[*_`]{1,3}/g, '$1') || '#' + th.id;
+  }
+
+  // boardHost is the key of a machine of the board among the dashboard's.
+  const boardHost = (machineId) => (S.server && machineId === S.server.id ? '' : machineId || '');
+  const boardMachine = (id, name) => {
+    pickerHosts();
+    return hostsMemo.names.get(boardHost(id)) || (name || '').split('.')[0] || 'a machine';
+  };
+
+  // boardWho names who wrote or works: an agent with its logo, linked to
+  // its session while that is known (not in a row, which is a link
+  // itself), a person as name@machine.
+  function boardWho(a, plain) {
+    if (!a) return h('span', null, 'fleet');
+    if (!a.agentId) return h('span', 'bd-who', (a.name || 'someone') + (a.machine ? '@' + boardMachine(a.machineId, a.machine) : ''));
+    const host = boardHost(a.machineId);
+    const known = findAgent(host, a.agentId);
+    // By its name, not its title: what @name and the CLI take.
+    const kids = [logo(a.adapter || (known && known.adapter)), a.name || a.agentId];
+    const at = host ? [' on ', boardMachine(a.machineId, a.machine)] : null;
+    return h('span', 'bd-who', known && !plain ? h('a', { href: chatHash(host, a.agentId), title: `Open its session: ${label(known)}` }, kids) : kids, at);
+  }
+
+  // boardTarget says who a task is kept for.
+  function boardTarget(t) {
+    const m = boardMachine(t.machineId, t.machine);
+    if (t.agentId) return (t.agent || t.agentId) + (boardHost(t.machineId) ? ' on ' + m : '');
+    return m + ':' + (t.root || t.folder || '') + (t.path && t.path !== '.' ? '/' + t.path : '');
+  }
+
+  const TASK_LOOK = {
+    blocked: ['alert', 'Needs an answer', 'needs_input'],
+    claimed: ['play', 'In work', 'working'],
+    ready: ['checklist', 'Ready', 'exited'],
+    waiting: ['clock', 'Waiting', 'exited'],
+    completed: ['check', 'Done', 'done'],
+    failed: ['x', 'Failed', 'failed'],
+    canceled: ['x', 'Canceled', 'exited'],
+  };
+  const BOARD_GROUPS = [['blocked', 'Needs an answer'], ['claimed', 'In work'], ['ready', 'Ready'], ['waiting', 'Waiting for other tasks']];
+
+  // boardOpen counts the open tasks, and those that need an answer.
+  function boardOpen() {
+    const n = (S.board && S.board.tasks) || {};
+    return { open: BOARD_OPEN.reduce((sum, s) => sum + (n[s.toLowerCase()] || 0), 0), asks: n.blocked || 0 };
+  }
+
+  // renderBoardNav puts the count of open tasks on the sidebar's Board
+  // links, amber while one needs an answer. Phones have the link once a
+  // machine keeps a board.
+  function renderBoardNav() {
+    const { open, asks } = boardOpen();
+    const say = open ? `${plural(open, 'open task')}` + (asks ? `, ${asks} ${asks === 1 ? 'needs' : 'need'} an answer` : '') : 'no open tasks';
+    for (const id of ['board-nav', 'board-nav-phone']) {
+      const el = $(id);
+      if (!el) continue;
+      if (id === 'board-nav-phone') el.hidden = !(S.board && S.board.keeperId);
+      el.setAttribute('aria-current', U.view === 'board' ? 'page' : 'false');
+      el.setAttribute('aria-label', 'Board, ' + say);
+      el.title = 'Board: ' + say;
+      const n = el.querySelector('.nav-n');
+      n.textContent = open ? String(open) : '';
+      n.classList.toggle('wait', asks > 0);
+    }
+  }
+
+  // boardChanged reads the board again, at most every BOARD_WAIT_MS.
+  function boardChanged() {
+    if (!S.board || (S.board.rev === BD.rev && !S.board.error === !BD.error)) return void renderBoard();
+    if (BD.timer) return;
+    BD.timer = setTimeout(() => {
+      BD.timer = 0;
+      if (U.view === 'board') loadBoard();
+    }, BD.rev < 0 ? 0 : BOARD_WAIT_MS);
+  }
+
+  // loadBoard reads what the view shows: the thread open, or the lists.
+  async function loadBoard() {
+    if (!admin || !S.board || !S.board.keeperId) return;
+    if (BD.loading) {
+      BD.again = true;
+      return;
+    }
+    BD.loading = true;
+    BD.again = false;
+    const rev = S.board.rev;
+    const id = U.thread;
+    try {
+      if (id) {
+        const r = await boardOp({ read: { id } });
+        BD.threads.set(id, { data: r.threads[0], error: '' });
+      } else {
+        const list = (kind, states, limit) => boardOp({ list: { kind, states, limit } }).then((r) => r.threads || []);
+        const [tasks, talk, projects, done] = await Promise.all([
+          list('KIND_TASKS', boardStates(BOARD_OPEN), 500),
+          list('KIND_THREADS', [], 50),
+          boardOp({ projects: {} }).then((r) => r.projects || []),
+          BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), BOARD_DONE_MAX) : null,
+        ]);
+        BD.lists = { tasks, talk, projects };
+        BD.done = done;
+      }
+      BD.error = '';
+    } catch (e) {
+      if (id) BD.threads.set(id, { ...BD.threads.get(id), error: e.message });
+      else BD.error = e.message;
+    }
+    BD.rev = rev;
+    BD.loading = false;
+    if (U.view !== 'board') return;
+    renderBoard();
+    if (BD.again || id !== U.thread) loadBoard();
+  }
+
+  // boardAct changes the task or thread shown with op and reads it again;
+  // btn shows it is busy with text.
+  async function boardAct(op, btn, text) {
+    const undo = btn ? teamBusy(btn, text) : null;
+    try {
+      const r = await boardOp(op);
+      if (U.view === 'board') loadBoard();
+      return r;
+    } catch (e) {
+      if (undo) undo();
+      throw e;
+    }
+  }
+
+  const boardTaskOp = (id, action, o) => ({ task: { id, action: 'BOARD_ACTION_' + action, ...o } });
+
+  function boardRow(th) {
+    const k = th.task;
+    const st = k ? taskState(k) : 'talk';
+    const facts = [h('span', 'mono', '#' + th.id)];
+    if (!BD.project) facts.push(h('span', null, th.project));
+    if (k && k.holder) facts.push(boardWho(k.holder, true));
+    else if (k && k.assignee) facts.push(h('span', null, 'for ' + boardTarget(k.assignee)));
+    else if (!k) facts.push(h('span', null, 'by ', boardWho(th.author, true)));
+    if (st === 'waiting' && k.openNeeds) facts.push(h('span', null, 'after ' + k.openNeeds.map((n) => '#' + n).join(', ')));
+    if (th.replies) facts.push(h('span', null, plural(th.replies, 'comment')));
+    const ask = st === 'blocked' ? h('p', 'bd-ask', k.detail)
+      : k && k.startDetail && BOARD_OPEN.includes(st.toUpperCase()) ? h('p', 'bd-start', k.startDetail)
+        : st === 'failed' && k.detail ? h('p', 'bd-fail', k.detail) : null;
+    return h('li', 'bd-row ' + st, h('a', { href: '#/board/' + th.id, 'data-focus': 'th-' + th.id },
+      h('span', 'prv-ic', icon(k ? TASK_LOOK[st][0] : 'message')),
+      h('span', 'bd-main', h('span', 'bd-title', boardTitle(th)), ask, h('span', 'prv-facts', facts)),
+      relTime(Number((k && k.doneAtMs) || th.updatedAtMs || th.createdAtMs), 'bd-time')));
+  }
+
+  function renderBoard() {
+    const main = $('main');
+    if (!admin) return lockedView(main);
+    if (U.thread) return renderBoardThread();
+    const page = main.querySelector('.bd-lists');
+    if (page) BD.top = page.scrollTop;
+    const f = focusState(main);
+    const lead = leadBtn();
+    const b = S.board;
+    const kept = b && b.keeperId;
+    const L = BD.lists;
+    const { open, asks } = boardOpen();
+    const sub = [];
+    if (kept) {
+      if (open || !b.error) sub.push(open ? plural(open, 'open task') : 'No open tasks');
+      if (asks) sub.push(`${asks} ${asks === 1 ? 'needs' : 'need'} an answer`);
+      sub.push((sub.length ? 'kept on ' : 'Kept on ') + boardMachine(b.keeperId, b.keeper));
+    } else if (b) sub.push('Tasks and threads the whole fleet shares');
+
+    const acts = [];
+    if (kept && L) {
+      const names = L.projects.map((p) => p.name);
+      if (BD.project && !names.includes(BD.project)) BD.project = '';
+      if (names.length > 1) {
+        acts.push(h('select', {
+          class: 'select prv-repo', 'aria-label': 'Project', 'data-focus': 'project',
+          onchange: (ev) => {
+            BD.project = ev.target.value;
+            save('fleet.boardProject', BD.project);
+            renderBoard();
+          },
+        }, h('option', { value: '', selected: !BD.project }, 'All projects'), L.projects.map((p) => h('option', { value: p.name, selected: p.name === BD.project }, p.name))));
+      }
+      acts.push(h('button', { type: 'button', class: 'btn primary', 'data-focus': 'new', onclick: () => boardTaskDialog() }, icon('plus'), 'New task'));
+    }
+
+    let body;
+    const empty = (ic, title, ...kids) => h('div', 'no-chat prv-empty', h('span', 'big-ic', icon(ic, 'i-lg')), h('h2', null, title), kids);
+    if (!b) body = empty('checklist', 'Loading…');
+    else if (!kept) {
+      const here = hostName('');
+      const btn = h('button', { type: 'button', class: 'btn primary', onclick: async () => {
+        try {
+          await boardAct({ keep: {} }, btn, 'Setting it up…');
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+      } }, `Keep it on ${here}`);
+      body = empty('checklist', 'No board yet',
+        h('p', null, 'Agents and people of every machine share projects, tasks and threads on it. One machine keeps it, best one that is always on; the others find it by themselves.'),
+        btn, h('p', 'field-hint', 'For another machine: run ', h('code', 'mono', 'fleet board host --here'), ' there.'));
+    } else {
+      const why = b.error || BD.error;
+      body = [why ? h('p', 'tm-callout warn bd-why', why) : null];
+      if (!L) body.push(why ? null : h('p', 'prv-none', 'Loading…'));
+      else {
+        const inP = (th) => !BD.project || th.project === BD.project;
+        const tasks = L.tasks.filter(inP);
+        const talk = L.talk.filter(inP);
+        const sec = (cls, title, items, n) => h('section', { class: 'prv-sec ' + cls, 'aria-label': typeof title === 'string' ? title : 'Finished' },
+          h('h2', 'sec-title', title, n ? h('span', 'muted', String(n)) : null),
+          items ? h('ul', 'list-card prv-list', items.map(boardRow)) : null);
+        for (const [st, title] of BOARD_GROUPS) {
+          const items = tasks.filter((th) => taskState(th.task) === st);
+          if (items.length) body.push(sec(st, title, items, items.length));
+        }
+        if (!tasks.length && !talk.length) {
+          body.push(h('p', 'prv-none', BD.project ? `Nothing open in ${BD.project}.` : 'Nothing open. Agents make tasks with ', BD.project ? null : [h('code', 'bd-code', 'fleet board tasks create'), '.']));
+        }
+        if (talk.length) body.push(sec('talk', 'Threads', talk, talk.length));
+        const total = BOARD_DONE.reduce((sum, s) => sum + (b.tasks[s.toLowerCase()] || 0), 0);
+        if (total) {
+          const done = BD.done && BD.done.filter(inP);
+          body.push(sec('done', h('button', {
+            type: 'button', class: 'prv-toggle', 'aria-expanded': String(BD.doneOpen), 'data-focus': 'done',
+            onclick: () => {
+              BD.doneOpen = !BD.doneOpen;
+              if (BD.doneOpen && !BD.done) loadBoard();
+              renderBoard();
+            },
+          }, icon('chevron-down'), 'Finished'), BD.doneOpen && done && done.length ? done : null, BD.project ? (done || []).length : total));
+          if (BD.doneOpen && !(done && done.length)) body.push(h('p', 'prv-none', done ? 'Nothing finished here.' : 'Loading…'));
+        }
+      }
+    }
+
+    fill(main, h('div', 'view',
+      lead ? h('div', 'topbar', lead, h('h1', null, 'Board')) : null,
+      h('div', 'page bd-lists', h('div', 'page-in',
+        h('div', 'page-h',
+          h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Board'), h('p', 'page-sub', sub.join(' · '))),
+          acts.length ? h('div', 'page-acts prv-head-acts', acts) : null),
+        body))));
+    main.querySelector('.bd-lists').scrollTop = BD.top;
+    refocus(main, f);
+  }
+
+  // What happened to a task, as its thread tells it after who did it.
+  const BOARD_DID = {
+    task: () => 'made it a task',
+    assigned: (t) => 'assigned it to ' + t,
+    needs: (t) => 'has it wait for ' + t,
+    started: (t) => 'was started for it on ' + t,
+    start_failed: () => 'could not start an agent for it',
+    claimed: () => 'took it',
+    released: () => 'gave it back',
+    completed: () => 'completed it',
+    failed: () => 'gave it up as failed',
+    blocked: () => 'asks',
+    unblocked: () => 'answered',
+    reopened: () => 'reopened it',
+    canceled: () => 'canceled it',
+  };
+  const BOARD_NO_TEXT = ['assigned', 'needs', 'started', 'ready'];
+
+  // boardMessage is a post, or what happened to the task; above: its text
+  // shows over the thread already.
+  function boardMessage(m, above) {
+    const when = relTime(Number(m.createdAtMs), '', true);
+    const text = m.text && !above && !BOARD_NO_TEXT.includes(m.kind) ? md(m.text) : null;
+    if (m.kind === 'post') {
+      return h('li', 'bd-post', h('p', 'bd-by', boardWho(m.author), ' · ', when, m.editedAtMs ? ' · edited' : null), text);
+    }
+    const did = m.kind === 'ready' ? `Ready: ${m.text} completed` : [boardWho(m.author), ' ', (BOARD_DID[m.kind] || (() => m.kind))(m.text)];
+    return h('li', 'bd-ev ' + m.kind, h('p', 'bd-by', did, ' · ', when), text);
+  }
+
+  // boardBox is a field to write in, with its button; Ctrl/Cmd+Enter
+  // sends. What is typed is kept until it went out.
+  function boardBox(o) {
+    const key = o.kind + ' ' + o.id;
+    const ta = h('textarea', { class: 'input', rows: o.rows || 3, placeholder: o.placeholder, 'aria-label': o.label, 'data-focus': key,
+      oninput: () => {
+        BD.drafts.set(key, ta.value);
+        btn.disabled = !ta.value.trim();
+      },
+      onkeydown: (ev) => {
+        if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
+          ev.preventDefault();
+          send();
+        }
+      } });
+    ta.value = BD.drafts.get(key) || '';
+    const btn = h('button', { type: 'button', class: 'btn' + (o.primary ? ' primary' : ''), disabled: !ta.value.trim(), onclick: () => send() }, o.button);
+    const send = async () => {
+      const text = ta.value.trim();
+      if (!text || btn.getAttribute('aria-busy')) return;
+      try {
+        await boardAct(o.op(text), btn, o.busy);
+        BD.drafts.delete(key);
+        ta.value = '';
+        fill(btn, o.button);
+        btn.removeAttribute('aria-busy');
+        btn.disabled = true;
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+    return h('div', 'bd-box', ta, h('div', 'bd-box-f', btn));
+  }
+
+  function renderBoardThread() {
+    const main = $('main');
+    const id = U.thread;
+    const T = BD.threads.get(id) || {};
+    const th = T.data;
+    // The page stays while its parts change: what is typed is not touched.
+    let v = main.querySelector('.bd-view');
+    if (!v || v.dataset.thread !== String(id)) {
+      const part = (cls) => h('div', 'bd-' + cls);
+      v = h('div', { class: 'view bd-view', 'data-thread': id }, part('top'),
+        h('div', 'page', h('div', 'page-in bd-page', part('head'), part('askp'), part('text'), part('log'), part('say'))));
+      fill(main, v);
+    }
+    const at = (cls) => v.querySelector('.bd-' + cls);
+    // draw fills a part when what it shows changed.
+    const draw = (cls, sig, kids) => {
+      const el = at(cls);
+      sig = JSON.stringify(sig);
+      if (el.dataset.sig === sig) return;
+      el.dataset.sig = sig;
+      const f = focusState(el);
+      fill(el, kids());
+      refocus(el, f);
+    };
+    const lead = small() ? iconBtn('chevron-left', 'Back to the board', () => go('#/board'), { cls: 'back-btn' }) : leadBtn();
+    fill(at('top'), lead ? h('div', 'topbar', lead, h('h1', 'trunc', th ? '#' + th.id + ' in ' + th.project : 'Board')) : null);
+    if (!th) {
+      draw('head', [T.error], () => [boardBack(), T.error ? h('p', 'tm-callout warn', T.error) : h('p', 'prv-none', 'Loading…')]);
+      return;
+    }
+    const k = th.task;
+    const st = k ? taskState(k) : '';
+    const need = (n) => h('a', { href: '#/board/' + n, class: (k.openNeeds || []).includes(n) ? null : 'met' }, '#' + n);
+    const [title, ...rest] = (th.text || '').trim().split('\n');
+    draw('head', [k, th.project, th.updatedAtMs, T.error], () => [
+      boardBack(),
+      h('div', 'bd-h',
+        h('h1', null, boardTitle(th)),
+        k ? h('span', 'pill ' + TASK_LOOK[st][2], st === 'claimed' || st === 'blocked' ? h('span', 'dot') : null, TASK_LOOK[st][1]) : null),
+      h('p', 'bd-facts',
+        h('span', null, h('span', 'mono', '#' + th.id), ' in ', th.project),
+        h('span', null, 'by ', boardWho(th.author), ', ', relTime(Number(th.createdAtMs), '', true)),
+        k && k.holder ? h('span', null, BOARD_OPEN.includes(st.toUpperCase()) ? 'held by ' : 'worked on by ', boardWho(k.holder)) : null,
+        k && k.assignee ? h('span', null, 'for ', boardTarget(k.assignee)) : null,
+        k && (k.needs || []).length ? h('span', 'bd-needs', 'needs ', k.needs.map((n, i) => [i ? ', ' : '', need(n)])) : null),
+      T.error ? h('p', 'tm-callout warn', T.error) : null,
+      k && k.startDetail && !k.holder && BOARD_OPEN.includes(st.toUpperCase()) ? h('p', 'bd-start', icon('alert'), k.startDetail) : null,
+      boardButtons(th, st)]);
+    // What it stands at in words: the question it waits on, with a field
+    // for the answer, or how it ended.
+    const log = th.messages || [];
+    const last = k && k.detail ? log.findLast((m) => m.kind === st) : null;
+    draw('askp', [st, k && k.detail, last && last.id], () => st !== 'blocked' ? last && h('section', { class: 'bd-q ' + st, 'aria-label': TASK_LOOK[st][1] },
+      h('p', 'bd-by', boardWho(last.author), ' ', BOARD_DID[st]()), md(k.detail)) : h('section', { class: 'bd-q blocked', 'aria-label': 'The question' },
+      h('p', 'bd-by', last ? [boardWho(last.author), ' asks'] : 'The question'), md(k.detail || ''),
+      boardBox({ kind: 'ask', id, rows: 2, primary: true, label: 'Your answer', placeholder: 'Your answer', button: 'Answer', busy: 'Answering…', op: (text) => boardTaskOp(id, 'UNBLOCK', { text }) })));
+    draw('text', [th.text], () => {
+      const about = title.length > 140 ? th.text : rest.join('\n').trim();
+      return about ? md(about) : null;
+    });
+    draw('log', [log, th.earlier, last && last.id], () => log.length ? h('ul', 'bd-thread', th.earlier ? h('li', 'prv-note', 'Older messages are left out here.') : null, log.map((m) => boardMessage(m, m === last))) : null);
+    draw('say', 1, () => boardBox({ kind: 'say', id, label: 'Comment', placeholder: 'Comment. @name tells an agent.', button: 'Comment', busy: 'Sending…', op: (text) => ({ post: { thread: id, text } }) }));
+  }
+
+  const boardBack = () => (small() ? null : h('a', { class: 'bd-back', href: '#/board' }, icon('chevron-left'), 'Board'));
+
+  // boardButtons are what the user can do to a task in state st.
+  function boardButtons(th, st) {
+    const id = th.id;
+    const btn = (text, ic, onclick, cls) => h('button', { type: 'button', class: 'btn sm' + (cls ? ' ' + cls : ''), 'data-focus': 'act-' + text, onclick }, ic ? icon(ic) : null, text);
+    if (!th.task) return h('div', 'bd-acts', btn('Make it a task…', 'checklist', () => boardAssignDialog(th)));
+    if (!BOARD_OPEN.includes(st.toUpperCase())) {
+      return h('div', 'bd-acts', btn('Reopen…', 'refresh', () => boardTextDialog(th, { action: 'REOPEN', title: 'Reopen', label: 'What is missing (optional)', button: 'Reopen', busy: 'Reopening…' })));
+    }
+    return h('div', 'bd-acts',
+      btn('Done…', 'check', () => boardTextDialog(th, { action: 'COMPLETE', title: 'Mark as done', label: 'What came out of it (optional)', button: 'Mark as done', busy: 'Saving…' })),
+      btn(th.task.assignee || th.task.holder ? 'Reassign…' : 'Assign…', 'bot', () => boardAssignDialog(th)),
+      th.task.holder ? btn('Take back…', 'arrow-up', () => boardTextDialog(th, { action: 'RELEASE', title: 'Take it back', label: 'Why (optional)', button: 'Take back', busy: 'Taking it back…',
+        sub: `${th.task.holder.name} is told to stop. Whoever it is for can take it again.` })) : null,
+      btn('Cancel task…', 'x', () => boardTextDialog(th, { action: 'CANCEL', title: 'Cancel this task', label: 'Why (optional)', button: 'Cancel task', busy: 'Canceling…',
+        sub: th.task.holder ? `${th.task.holder.name} is told to stop. It can be reopened.` : 'It can be reopened.' }), 'ghost'));
+  }
+
+  // boardForm shows a dialog whose form does o.run and then closes.
+  function boardForm(o) {
+    let busy = false;
+    const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
+    const submit = h('button', { type: 'submit', class: 'btn primary', form: 'board-form' }, o.button);
+    const form = h('form', { class: 'tm-form', id: 'board-form', novalidate: true, onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (busy) return;
+      status.className = 'dlg-status';
+      status.textContent = '';
+      busy = true;
+      const undo = teamBusy(submit, o.busy);
+      try {
+        await o.run();
+        busy = false;
+        closeDialog();
+      } catch (e) {
+        busy = false;
+        undo();
+        status.className = 'dlg-status err';
+        status.textContent = e.message;
+      }
+    } }, o.body, status);
+    form.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
+        ev.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    openDialog({ id: 'board', title: o.title, sub: o.sub, body: form, foot: [h('button', { type: 'button', class: 'btn', onclick: closeDialog }, 'Close'), submit], focus: touch() ? null : o.focus, canClose: () => !busy });
+  }
+
+  const boardField = (text, input, hint) => h('label', 'field', h('span', 'field-l', text), input, hint ? h('span', 'field-hint', hint) : null);
+
+  function boardTextDialog(th, o) {
+    const ta = h('textarea', { class: 'input', rows: 4 });
+    boardForm({ title: o.title, sub: o.sub || boardTitle(th), body: boardField(o.label, ta), focus: ta, button: o.button, busy: o.busy,
+      run: () => boardAct(boardTaskOp(th.id, o.action, { text: ta.value.trim() })) });
+  }
+
+  // boardFor is the choice of who a task is for: anyone, a folder of a
+  // machine (fleet starts an agent there, with the agent CLI chosen) or an
+  // agent that runs. value() gives what the request takes of it.
+  function boardFor(cur) {
+    const sel = h('select', { class: 'input', onchange: () => paint() });
+    const cli = h('select', { class: 'input' }, h('option', { value: '' }, 'Default'), Object.entries(AGENT_NAMES).map(([v, t]) => h('option', { value: v }, t)));
+    const start = h('input', { type: 'checkbox', checked: true, onchange: () => paint() });
+    const startL = h('label', 'prv-del', start, 'Start an agent for it there');
+    const cliF = boardField('Agent', cli);
+    const paint = () => {
+      const root = sel.value.startsWith('r ');
+      startL.hidden = !root;
+      cliF.hidden = !root || !start.checked;
+    };
+    const draw = () => {
+      const had = sel.value;
+      fill(sel, h('option', { value: '' }, 'Anyone'), BD.machines.map((m) => {
+        const name = boardMachine(m.id, m.name) + (m.online ? '' : ' (offline)');
+        const roots = (m.roots || []).map((r) => h('option', { value: `r ${m.id}:${r.name}` }, `${r.name} on ${boardMachine(m.id, m.name)}`));
+        const agents = (m.agents || []).map((a) => h('option', { value: `a ${a.agentId}@${m.id}` }, `${a.name} on ${boardMachine(m.id, m.name)} (agent)`));
+        return roots.length || agents.length ? h('optgroup', { label: name }, roots, agents) : null;
+      }));
+      const want = had || (cur ? (cur.agentId ? `a ${cur.agentId}@${cur.machineId}` : `r ${cur.machineId}:${cur.root}`) : '');
+      sel.value = want;
+      if (sel.selectedIndex < 0) sel.value = '';
+      paint();
+    };
+    draw();
+    boardOp({ status: {} }).then((r) => {
+      BD.machines = (r.status && r.status.machines) || [];
+      if (sel.isConnected) draw();
+    }, () => {});
+    return {
+      el: [boardField('For', sel), startL, cliF],
+      value: () => {
+        const v = sel.value;
+        const spec = { assign: v.slice(2) };
+        if (v.startsWith('r ')) spec.start = start.checked ? { adapter: cli.value } : { hold: true };
+        return spec;
+      },
+    };
+  }
+
+  function boardAssignDialog(th) {
+    const who = boardFor(th.task && th.task.assignee);
+    boardForm({ title: th.task ? 'Assign this task' : 'Make it a task', sub: th.task && th.task.holder ? `${th.task.holder.name} is told to stop working on it.` : boardTitle(th), body: who.el,
+      button: th.task ? 'Assign' : 'Make it a task', busy: 'Saving…',
+      run: () => boardAct(th.task ? boardTaskOp(th.id, 'ASSIGN', who.value()) : { post: { thread: th.id, task: who.value() } }) });
+  }
+
+  function boardTaskDialog() {
+    const names = BD.lists ? BD.lists.projects.map((p) => p.name) : [];
+    const project = h('input', { class: 'input', list: 'board-projects', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'website', value: BD.project || load('fleet.boardLast', '') || names[0] || '' });
+    const text = h('textarea', { class: 'input', rows: 6, placeholder: 'What to do. The first line is its title.' });
+    const needs = h('input', { class: 'input', autocomplete: 'off', inputmode: 'text', placeholder: '12, 14' });
+    const who = boardFor(null);
+    boardForm({
+      title: 'New task',
+      body: [boardField('Task', text), boardField('Project', project, names.length ? '' : 'A name for what belongs together: a new one is made.'), h('datalist', { id: 'board-projects' }, names.map((n) => h('option', { value: n }))),
+        who.el, boardField('After these tasks (optional)', needs, 'Their numbers: it waits until they are done.')],
+      focus: text, button: 'Create task', busy: 'Creating…',
+      run: async () => {
+        if (!text.value.trim()) {
+          text.focus();
+          throw new Error('Say what to do.');
+        }
+        const name = project.value.trim();
+        if (!name) {
+          project.focus();
+          throw new Error('Which project is it part of?');
+        }
+        await boardAct({ post: { project: name, text: text.value.trim(), task: { ...who.value(), needs: needs.value.split(/[\s,#]+/).filter(Boolean) } } });
+        save('fleet.boardLast', name);
+        toast('Task created');
+      },
+    });
   }
 
   // ------------------------------------------------------------------- chat
@@ -11265,6 +11824,10 @@
       else if (U.view === 'devices') renderDevices();
       else if (U.view === 'new' || (U.view === 'home' && !small())) renderLaunch();
     },
+    board: () => {
+      renderBoardNav();
+      if (U.view === 'board') boardChanged();
+    },
     peers: () => {
       renderSideFoot();
       if (U.view === 'devices') renderDevices();
@@ -11358,6 +11921,10 @@
       case 'groups':
         S.groups = msg.groups || [];
         invalidate('groups');
+        break;
+      case 'board':
+        S.board = msg.board || null;
+        invalidate('board');
         break;
       case 'roots':
         S.roots = msg.roots || [];
@@ -11846,6 +12413,7 @@
     if (!PUSH_OK) return;
     navigator.serviceWorker.addEventListener('message', (ev) => {
       if (ev.data && ev.data.type === 'openAgent') openFromPush(ev.data.agent);
+      else if (ev.data && ev.data.type === 'openBoard') go('#/board/' + ev.data.board);
     });
   }
 
@@ -12369,6 +12937,7 @@
     const out = [
       { icon: 'plus', label: 'New session', kbd: 'N', words: 'start run agent', run: () => go('#/new') },
       { icon: 'pr', label: 'Pull requests', words: 'prs merge github', run: () => go('#/prs') },
+      { icon: 'checklist', label: 'Board', words: 'tasks projects threads assign', run: () => go('#/board') },
       { icon: 'shield', label: 'Permissions', words: 'allow deny requests', run: () => go('#/permissions') },
       { icon: 'server', label: 'Devices', words: 'machines folders roots', run: () => go('#/devices') },
       { icon: 'users', label: 'Teams', words: 'skills share', run: () => go('#/teams') },

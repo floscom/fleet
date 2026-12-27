@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/client"
@@ -384,7 +385,7 @@ func msgState(m *fleetv1.BusMessage) string {
 }
 
 // writeProtoJSON prints messages as a JSON list.
-func writeProtoJSON(out io.Writer, list []*fleetv1.BusMessage) error {
+func writeProtoJSON[M proto.Message](out io.Writer, list []M) error {
 	opts := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true, Multiline: true}
 	fmt.Fprint(out, "[")
 	for i, m := range list {

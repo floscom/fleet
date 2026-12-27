@@ -228,7 +228,10 @@ type Options struct {
 	// Speech is the speech-to-text service behind the dashboard's
 	// microphone button (speech.go). Its zero value has none.
 	Speech Speech
-	Log    *slog.Logger
+	// Board is this daemon's end of the fleet's board (board.go). Nil has
+	// none.
+	Board Board
+	Log   *slog.Logger
 	// Browse defaults to discovery.BrowseAll on this dashboard's port and
 	// the default one. Tests replace it.
 	Browse BrowseFunc
@@ -261,6 +264,8 @@ type Server struct {
 	labels *labelStore
 	// groups puts folders in groups; nil when disabled.
 	groups *groupStore
+	// relay holds requests to the board until its keeper polls (board.go).
+	relay boardRelay
 }
 
 // webPorts are the dashboard ports to look for on the tailnet: this
@@ -879,7 +884,11 @@ type hub struct {
 	// labels is the "labels" message: machine names and stars (labels.go).
 	labels []byte
 	// groups is the "groups" message: the folder groups (groups.go).
-	groups  []byte
+	groups []byte
+	// board is the "board" message, and asked the questions on the board
+	// with when to tell the user of each, zero once told (board.go).
+	board   []byte
+	asked   map[string]time.Time
 	peerSet map[string]*peerEntry
 	// browsed is set once the first mDNS browse finished; "peers" messages
 	// carry it as "complete" so the browser does not take the LAN list
@@ -1026,8 +1035,8 @@ func (h *hub) join(ctx context.Context) *client {
 		}
 		return bytes.Compare(entries[i].msg, entries[j].msg) < 0
 	})
-	c := &client{send: make(chan []byte, len(entries)+7+clientBuffer)}
-	for _, b := range [][]byte{hello, h.devices, h.peers, h.labels, h.groups, h.roots} {
+	c := &client{send: make(chan []byte, len(entries)+8+clientBuffer)}
+	for _, b := range [][]byte{hello, h.devices, h.peers, h.labels, h.groups, h.board, h.roots} {
 		if b != nil {
 			c.send <- b
 		}

@@ -73,6 +73,8 @@ const (
 	maxAnswerScan = 32 << 20
 	// defaultBusAdapter starts agents for a person's messages.
 	defaultBusAdapter = "claude"
+	// boardName is who messages from the board are from.
+	boardName = "board"
 )
 
 const (
@@ -120,6 +122,16 @@ type busMsg struct {
 	FromMachine string                  `json:"from_machine,omitempty"`
 	OriginID    string                  `json:"origin_id,omitempty"`
 	Told        fleetv1.BusMessageState `json:"told,omitempty"`
+	// A message from the board (board.go), FromName then being boardName:
+	// Task is the thread it is about. News that the board on machine
+	// NewsFrom handed out has its id there in News and, for news of a
+	// post, that one's in Post; NewsTold: that machine heard it was told.
+	Task     uint32 `json:"task,omitempty"`
+	News     uint32 `json:"news,omitempty"`
+	NewsFrom string `json:"news_from,omitempty"`
+	NewsTold bool   `json:"news_told,omitempty"`
+	Post     uint32 `json:"post,omitempty"`
+
 	// tellAfter is when to try telling it again after tellTries failed.
 	tellAfter time.Time
 	tellTries int
@@ -148,7 +160,7 @@ func (b *busMsg) receiver() string {
 
 // request is the message as typed into the receiver's session.
 func (b *busMsg) request() string {
-	return transcript.FleetMessage{ID: b.ID, From: b.FromName, Folder: b.FromFolder, Machine: b.FromMachine, Text: b.Text, NoReply: b.NoReply}.String()
+	return transcript.FleetMessage{ID: b.ID, From: b.FromName, Folder: b.FromFolder, Machine: b.FromMachine, Text: b.Text, NoReply: b.NoReply, Task: b.Task}.String()
 }
 
 // reply is the answer (or the failure) as typed into the sender's session.
@@ -682,7 +694,7 @@ func (m *manager) startFor(ctx context.Context, b *busMsg, s sender, start *flee
 		start.Prompt = ""
 	}
 	start.Images = nil
-	x := launchExtra{depth: depth}
+	x := launchExtra{depth: depth, board: b.Task}
 	if s.rec != nil {
 		x.startedBy = s.rec.ID
 	}
@@ -1031,11 +1043,16 @@ func agentBinDir(bin string) (string, error) {
 }
 
 // busNote is what fleet tells every agent it starts about messaging
-// others.
-func busNote(name string) string {
-	return "You run in fleet as agent " + name + ". You can ask other agents for work with the fleet CLI: " +
+// others, and about the board if the fleet has one.
+func busNote(name string, board bool) string {
+	note := "You run in fleet as agent " + name + ". You can ask other agents for work with the fleet CLI: " +
 		"`fleet msg <folder or agent> \"<message>\"` sends the message to the agent working in that folder " +
 		"(fleet starts one there if none runs), and its answer comes back to you as a new message once it is done; " +
 		"add --wait to wait for the answer instead. `fleet ls` lists the agents, `fleet msg --help` tells more. " +
 		"`fleet msg --machine <machine> ...` reaches agents on another machine of the fleet (`fleet machines` lists them)."
+	if board {
+		note += " The fleet shares a board of projects and tasks: `fleet board tasks` lists the open ones, `fleet board tasks claim <id>` takes one, " +
+			"`fleet board --help` tells more."
+	}
+	return note
 }

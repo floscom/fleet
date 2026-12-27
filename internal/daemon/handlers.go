@@ -63,6 +63,8 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 			msg.Hook.AgentId = c.hookAgent
 		case *fleetv1.ClientMessage_SendMessage, *fleetv1.ClientMessage_WaitMessage, *fleetv1.ClientMessage_ListMessages:
 			return errf(codeDenied, "an agent in a sandbox cannot send messages to other agents")
+		case *fleetv1.ClientMessage_Board:
+			return errf(codeDenied, "an agent in a sandbox cannot use the fleet's board")
 		default:
 			return errf(codeDenied, "this socket only accepts hook events")
 		}
@@ -244,6 +246,8 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_SendMessage{SendMessage: &fleetv1.SendMessageResponse{Message: b, Agent: a}}})
 	case *fleetv1.ClientMessage_WaitMessage:
 		return c.handleWaitMessage(id, msg.WaitMessage)
+	case *fleetv1.ClientMessage_Board:
+		return c.handleBoard(id, msg.Board)
 	case *fleetv1.ClientMessage_ListMessages:
 		list, err := d.agents.listMessages(msg.ListMessages.GetAgent(), int(msg.ListMessages.GetLimit()))
 		if err != nil {
@@ -305,6 +309,24 @@ func (c *conn) handleWaitMessage(id uint64, req *fleetv1.WaitMessageRequest) err
 		}
 		err = c.send(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_WaitMessage{WaitMessage: &fleetv1.WaitMessageResponse{Message: b}}})
 		taken(err == nil && c.ctx.Err() == nil)
+	}()
+	return nil
+}
+
+// handleBoard answers a request to the board without holding up the
+// connection's other requests: it may wait, or go to another machine.
+func (c *conn) handleBoard(id uint64, req *fleetv1.BoardRequest) error {
+	if id == 0 {
+		return errf(codeInvalid, "a request to the board needs a request id")
+	}
+	go func() {
+		resp, err := c.d.board.ask(c.ctx, req.GetFrom(), req)
+		if err != nil {
+			code, msg := errorCode(err)
+			c.sendError(id, code, msg)
+			return
+		}
+		_ = c.send(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Board{Board: resp}})
 	}()
 	return nil
 }

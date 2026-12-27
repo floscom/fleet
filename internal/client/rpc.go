@@ -302,6 +302,11 @@ func (c *Client) WaitMessage(ctx context.Context, id string, timeout time.Durati
 	return r.GetMessage(), err
 }
 
+// Board has the fleet's board answer req, wherever it is kept.
+func (c *Client) Board(ctx context.Context, req *fleetv1.BoardRequest) (*fleetv1.BoardResponse, error) {
+	return unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_Board{Board: req}}, (*fleetv1.ServerMessage).GetBoard)
+}
+
 // ListMessages lists the messages from or to agent (all if ""), newest
 // first, at most limit (0: all).
 func (c *Client) ListMessages(ctx context.Context, agent string, limit int) ([]*fleetv1.BusMessage, error) {
