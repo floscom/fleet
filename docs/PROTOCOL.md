@@ -1037,6 +1037,12 @@ effort the adapter does not offer);
   it); there is no RPC for it. The daemon keeps it across restarts and
   sets it back to 0 once the time is up. Both changes come as
   `agent_upserted` events; `updated_at_ms` stays as it was.
+- `Agent.pinned_at_ms` is when the user pinned the agent (0 if not):
+  clients list it above the others, the last pinned first. The dashboard
+  sets it over its web API (`POST /api/agents/{id}/pin`,
+  `{"pinned": true}`; only a live agent can be pinned); there is no RPC
+  for it. The daemon keeps it across restarts. A change comes as an
+  `agent_upserted` event; `updated_at_ms` stays as it was.
 
 **`EditQueueRequest{agent, add | remove | paused}` → `EditQueueResponse{agent}`**
 

@@ -888,6 +888,10 @@ listed on top under *Needs you*.
 - **Attention** — this filter above the list keeps the sessions that go no
   further without you: a question or a permission, a finished turn you
   haven't read, a usage limit that won't resume by itself, a paused queue.
+- **Pin** — the pin on a row (hover), or *Pin to top* in a chat's **…**
+  menu (the way on phones and tablets), lists a session under *Pinned*,
+  above all groups, the last pinned first. It stays there on all your
+  devices until you unpin it or it ends.
 - **Snooze** — the alarm clock on a row or in a chat, or a right swipe of
   the row on a phone, puts a session aside for 1, 2, 6 or 12 hours. The
   agent works on, but the session sits under *Snoozed* and sends no

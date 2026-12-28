@@ -386,6 +386,27 @@ func (s *Server) apiSnooze(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]Agent{"agent": agentOf(a)})
 }
 
+// apiPinAgent pins an agent to the top of the lists or unpins it
+// ({"pinned": true}).
+func (s *Server) apiPinAgent(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Pinned == nil {
+		writeError(w, http.StatusBadRequest, "pinned is required")
+		return
+	}
+	a, err := s.opts.Source.SetPinned(r.PathValue("id"), *req.Pinned)
+	if err != nil {
+		s.writeSourceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]Agent{"agent": agentOf(a)})
+}
+
 // secret is a secret shared with an agent, as the page sends it.
 type secret struct {
 	Name  string `json:"name"`

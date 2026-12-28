@@ -178,6 +178,9 @@ type Source interface {
 	// SetSnooze puts a live agent aside for d, or wakes it (0), and
 	// returns it (fleetv1.Agent.snoozed_until_ms).
 	SetSnooze(agent string, d time.Duration) (*fleetv1.Agent, error)
+	// SetPinned pins a live agent to the top of the lists, or unpins it,
+	// and returns it (fleetv1.Agent.pinned_at_ms).
+	SetPinned(agent string, pinned bool) (*fleetv1.Agent, error)
 	// EditQueue adds a message to a live agent's queue, removes one, or
 	// pauses or resumes the queue, and returns the agent
 	// (fleetv1.EditQueueRequest).
@@ -563,6 +566,8 @@ type Agent struct {
 	Note string `json:"note"`
 	// SnoozedUntilMs is until when the user put it aside, 0 if not.
 	SnoozedUntilMs int64 `json:"snoozedUntilMs"`
+	// PinnedAtMs is when the user pinned it to the top, 0 if not.
+	PinnedAtMs int64 `json:"pinnedAtMs"`
 	// Title is the conversation's title, "" before its first message.
 	Title string `json:"title"`
 	// Queue is what the user queued for it, next first; QueuePaused holds
@@ -777,6 +782,7 @@ func agentOf(a *fleetv1.Agent) Agent {
 		Git:             gitOf(a.Git),
 		Note:            a.Note,
 		SnoozedUntilMs:  a.SnoozedUntilMs,
+		PinnedAtMs:      a.PinnedAtMs,
 		Title:           a.Title,
 		Queue:           make([]QueuedMessage, 0, len(a.Queue)),
 		QueuePaused:     a.QueuePaused,

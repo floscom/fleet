@@ -795,6 +795,10 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .host-pill .i { flex: none; width: 11px; height: 11px; stroke-width: 2; color: var(--fg-3); }
 .host-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row.done .host-pill { opacity: 0.7; }
+/* The folder of a pinned session, which stands under no folder's header. */
+.row-sub .row-place { display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; max-width: 45%; color: var(--fg-2); }
+.row-place .i { flex: none; width: 12px; height: 12px; stroke-width: 2; color: var(--fg-3); }
+.row-place span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row-sub .wt-mark { flex: none; overflow: visible; display: inline-flex; align-items: center; vertical-align: -1.5px; color: var(--fg-3); }
 .wt-mark .i { width: 12px; height: 12px; stroke-width: 2; }
 .row-sub .t-needs_input, .row-sub .t-starting, .row-sub .t-limit, .row-sub .t-failed { flex: none; }

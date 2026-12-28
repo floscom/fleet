@@ -686,6 +686,9 @@ message Agent {
   // on meanwhile. 0 when it is not snoozed; the daemon clears it when the
   // time is up.
   int64 snoozed_until_ms = 31;
+  // The user pinned the agent then (Unix ms): the dashboard lists it above
+  // the others, the last pinned first. 0 when it is not pinned.
+  int64 pinned_at_ms = 32;
 }
 
 // A tool call an agent waits to be allowed to make: its CLI shows a

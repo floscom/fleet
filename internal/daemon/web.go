@@ -191,6 +191,11 @@ func (s *webSource) SetSnooze(agent string, d time.Duration) (*fleetv1.Agent, er
 	return a, webError(err)
 }
 
+func (s *webSource) SetPinned(agent string, pinned bool) (*fleetv1.Agent, error) {
+	a, err := s.d.agents.setPinned(agent, pinned)
+	return a, webError(err)
+}
+
 func (s *webSource) EditQueue(req *fleetv1.EditQueueRequest) (*fleetv1.Agent, error) {
 	a, err := s.d.agents.editQueue(req)
 	return a, webError(err)

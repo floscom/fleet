@@ -94,6 +94,9 @@ type agentRec struct {
 	// SnoozedUntilMs is until when the user put the agent aside, 0 if not
 	// (snooze.go).
 	SnoozedUntilMs int64 `json:"snoozed_until_ms,omitempty"`
+	// PinnedAtMs is when the user pinned the agent to the top, 0 if not
+	// (pin.go).
+	PinnedAtMs int64 `json:"pinned_at_ms,omitempty"`
 	// Secrets are the names of the secrets shared with the agent, sorted;
 	// their values are only in its secrets dir (secrets.go).
 	Secrets []string `json:"secrets,omitempty"`
@@ -192,6 +195,7 @@ func (a *agentRec) proto() *fleetv1.Agent {
 		Secrets:         slices.Clone(a.Secrets),
 		Permissions:     a.permissionsProto(),
 		SnoozedUntilMs:  a.SnoozedUntilMs,
+		PinnedAtMs:      a.PinnedAtMs,
 	}
 }
 

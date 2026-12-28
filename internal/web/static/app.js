@@ -328,6 +328,9 @@
 
   // isSnoozed: the user put session a aside for a while (see snooze).
   const isSnoozed = (a) => (a.snoozedUntilMs || 0) > Date.now();
+  // onTop: session a stands under Pinned: pinned by the user, running and
+  // not snoozed.
+  const onTop = (a) => !!a.pinnedAtMs && !isFinished(a) && !isSnoozed(a);
 
   // agentKey identifies an agent across machines.
   const agentKey = (host, id) => (host ? host + '/' + id : id);
@@ -1514,7 +1517,16 @@
     const folderActs = (host, path, name) => (admin && path ? h('span', 'grp-acts',
       h('button', { type: 'button', class: 'icon-btn grp-add', 'aria-label': `New session in ${name}`, title: `New session in ${shortPath(path)}`, onclick: () => newIn(host, path) }, icon('plus')),
       menu(`Put ${name} in a folder group`, (el) => folderGroupMenu(el, host, path, name))) : null);
-    for (const g of groupsOf(live)) {
+    // Pinned sessions stand above the groups and not in them, the last
+    // pinned first.
+    const pinned = live.filter((x) => onTop(x.a)).sort((x, y) => y.a.pinnedAtMs - x.a.pinnedAtMs || x.a.id.localeCompare(y.a.id));
+    if (pinned.length) {
+      kids.push(h('section', { class: 'grp pinned', 'aria-label': 'Pinned' },
+        h('div', 'grp-h', toggleOf('pinned', pinned, icon('pin'), 'Pinned')),
+        isOpen('pinned') ? h('ul', 'rows', pinned.map((x) => sessionRow(x, true))) : null));
+    }
+    for (const g of groupsOf(live.filter((x) => !onTop(x.a)))) {
+      if (!g.items.length && pinned.length) continue; // all of them are pinned
       const open = isOpen(g.key);
       const toggle = toggleOf(g.key, g.items, g.fg ? groupSwatch(g.fg) : null, h('span', 'trunc', g.label));
       toggle.title = g.fg ? groupWhat(g.fg, true) : g.folder ? shortPath(g.folder) : '';
@@ -1585,9 +1597,10 @@
 
   // hostPill names the machine a session runs on. It is on every row
   // once the fleet has more than one machine, this one's rows too, and
-  // left out when the sessions are grouped by machine: the group says it.
-  function hostPill(host) {
-    if (U.groupBy === 'machine' || (!host && pickerHosts().length < 2)) return null;
+  // left out when the sessions are grouped by machine: the group says it
+  // (apart: the row stands outside its group).
+  function hostPill(host, apart) {
+    if ((U.groupBy === 'machine' && !apart) || (!host && pickerHosts().length < 2)) return null;
     const name = hostName(host);
     return h('span', { class: 'host-pill', title: `On ${name}` }, icon('server'), h('span', null, name.replace(/\.local\.?$/i, '')));
   }
@@ -1627,7 +1640,10 @@
     const mark = wtMark(a);
     const fg = tags ? groupOf(host, a) : null;
     const zz = !isFinished(a) && isSnoozed(a) ? h('span', { class: 't-snooze', title: `Snoozed until ${clock(a.snoozedUntilMs)}` }, icon('snooze'), clock(a.snoozedUntilMs)) : null;
-    const out = [zz, hostPill(host), fg ? groupTag(fg) : null, mark];
+    // Under Pinned no header names the folder: the row does.
+    const place = onTop(a) && U.groupBy === 'folder' ? baseName(folderOf(a)) : '';
+    const out = [zz, hostPill(host, onTop(a)), fg ? groupTag(fg) : null,
+      place ? h('span', { class: 'row-place', title: shortPath(folderOf(a)) }, icon('folder'), h('span', null, place)) : null, mark];
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
     if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
@@ -1644,7 +1660,7 @@
       if (branch) out.pop(); // the mark stands for the branch sign
       const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
       if (k === 'exited') bits.unshift(a.exitCode ? `Ended · exit ${a.exitCode}` : 'Ended');
-      out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : shortPath(folderOf(a))));
+      out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : place ? '' : shortPath(folderOf(a))));
     }
     if (!isFinished(a) && a.queue && a.queue.length) out.push(h('span', 't-queue', `· ${a.queue.length} queued${a.queuePaused ? ', paused' : ''}`));
     return out;
@@ -1733,6 +1749,7 @@
           : swipeAct('start', 'snooze', 'Snooze', (b) => snoozeMenu(b, host, a)));
       }
       li.append(h('div', 'row-acts',
+        done ? null : iconBtn(a.pinnedAtMs ? 'pin-off' : 'pin', a.pinnedAtMs ? 'Unpin' : 'Pin to top', () => setPinned(host, a, !a.pinnedAtMs)),
         iconBtn('note', a.note ? 'Edit the note' : 'Add a note', (ev) => noteEditor(ev.currentTarget, host, a)),
         done ? null : iconBtn('snooze', isSnoozed(a) ? `Snoozed until ${clock(a.snoozedUntilMs)}` : 'Snooze', (ev) => snoozeMenu(ev.currentTarget, host, a), { attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false' } }),
         iconBtn(done ? 'trash' : 'archive', `${act.label} ${label(a)}`, () => confirmEnd(host, a))));
@@ -2466,6 +2483,23 @@
       paint();
       setTimeout(() => ta.setSelectionRange(ta.value.length, ta.value.length));
     }, { label: 'Note', role: 'dialog', wide: true, focus: touch() ? null : 'textarea', alignRight: true });
+  }
+
+  // -------------------------------------------------------------------- pin
+  //
+  // A pinned session stands above the groups of the list, under Pinned,
+  // until it is unpinned or ends. Kept by its daemon, so it holds on every
+  // device.
+
+  async function setPinned(host, a, pinned) {
+    try {
+      const r = await api('POST', agentAPI(host, a.id, 'pin'), { pinned });
+      if (r && r.agent) putAgent(host, r.agent);
+      toast(pinned ? `Pinned “${label(a)}” to the top` : `Unpinned “${label(a)}”`);
+    } catch (e) {
+      const old = e.status === 405 || (e.status === 404 && /^request failed/.test(e.message));
+      toast(old ? `${hostName(host)} cannot pin sessions yet: update fleet on it first` : `Could not ${pinned ? 'pin' : 'unpin'} “${label(a)}”: ${e.message}`, 'error');
+    }
   }
 
   // ----------------------------------------------------------------- snooze
@@ -4514,6 +4548,9 @@
     if (!a) return;
     const act = endAction(a);
     openMenu(anchor, (el, close) => {
+      if (admin && chatLive()) {
+        el.append(mi({ icon: a.pinnedAtMs ? 'pin-off' : 'pin', label: a.pinnedAtMs ? 'Unpin' : 'Pin to top', onSelect: () => { close(); setPinned(chat.host, a, !a.pinnedAtMs); } }));
+      }
       if (cramped()) {
         el.append(mi({ icon: 'note', label: a.note ? 'Edit the note' : 'Add a note', onSelect: () => { close(false); noteEditor(anchor, chat.host, a); } }));
         if (chatLive()) {

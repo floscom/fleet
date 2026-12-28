@@ -100,6 +100,10 @@ component), `theme.js` (applies the theme before the first paint) and
   finished turn not read, a limit that won't resume, a paused queue. Its
   count is amber above zero. The session opened from it stays listed while
   it shows.
+- Pinned: a group of its own above all others, whatever the grouping,
+  the last pinned first. Its rows leave their group, so they carry what
+  the header said: the folder, the group's tag, the machine. No color and
+  no mark on the row: the header says it.
 - Snoozed: a group of its own under the live ones, folded, with the time
   the next one is back. Out of the amber card, the counts, the title and
   the badge. No color: nothing is wrong and nobody has to act.
@@ -177,6 +181,7 @@ component), `theme.js` (applies the theme before the first paint) and
   (`fleet.seen`); a turn that ended after it marks the row. Windows of one
   browser share it, and what a split shows on the right counts as seen.
 - Snooze: `Agent.snoozed_until_ms`, kept by the session's own daemon.
+- Pin: `Agent.pinned_at_ms`, kept by the session's own daemon.
 
 ## Open items
 
