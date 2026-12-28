@@ -3696,6 +3696,8 @@
     threads: new Map(), // id -> {data (thread), error}
     drafts: new Map(), // 'say ' or 'ask ' and the thread's id -> what is typed there
     machines: [], // the machines that take part, with their roots and agents
+    sending: new Map(), // where files go (a thread's id, a project) -> what the upload says
+    saved: new Map(), // file id -> the File fetched, waiting for a tap (iOS)
   };
 
   const boardOp = (op) => api('POST', '/api/board', op);
@@ -3799,13 +3801,15 @@
         BD.threads.set(id, { data: r.threads[0], error: '' });
       } else {
         const list = (kind, states, limit) => boardOp({ list: { kind, states, limit } }).then((r) => r.threads || []);
-        const [tasks, talk, projects, done] = await Promise.all([
+        const [tasks, talk, projects, done, files] = await Promise.all([
           list('KIND_TASKS', boardStates(BOARD_OPEN), 500),
           list('KIND_THREADS', [], 200),
           boardOp({ projects: {} }).then((r) => r.projects || []),
           BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), BD.project || BD.at ? BOARD_DONE_FILTER_MAX : BOARD_DONE_MAX) : null,
+          // A keeper from before files knows none.
+          boardOp({ file: { action: 'BOARD_FILE_ACTION_LIST' } }).then((r) => r.files || [], () => []),
         ]);
-        BD.lists = { tasks, talk, projects };
+        BD.lists = { tasks, talk, projects, files };
         BD.done = done;
       }
       BD.error = '';
@@ -3976,6 +3980,14 @@
           body.push(h('p', 'prv-none', filtered ? 'Nothing open matches this filter.' : 'Nothing open. Agents make tasks with ', filtered ? null : [h('code', 'bd-code', 'fleet board tasks create'), '.']));
         }
         if (talk.length) body.push(sec('talk', 'Threads', talk, talk.length));
+        const inProject = (f) => !BD.project || f.project === BD.project || f.project.startsWith(BD.project + '/');
+        const files = L.files.filter((f) => inProject(f) && (!BD.at || (f.author && f.author.machineId) === BD.at));
+        if (files.length || BD.project) {
+          body.push(h('section', { class: 'prv-sec files', 'aria-label': 'Files' },
+            h('h2', 'sec-title', 'Files', files.length ? h('span', 'muted', String(files.length)) : null),
+            files.length ? boardFileList(files, 0) : null,
+            BD.project ? boardAddFiles({ project: BD.project }, 'Add file to ' + BD.project) : null));
+        }
         const total = BOARD_DONE.reduce((sum, s) => sum + (b.tasks[s.toLowerCase()] || 0), 0);
         if (total) {
           const done = BD.done && BD.done.filter(shown);
@@ -4016,6 +4028,8 @@
     failed: () => 'gave it up as failed',
     blocked: () => 'asks',
     unblocked: () => 'answered',
+    file: () => 'added a file',
+    file_removed: () => 'removed a file',
     reopened: () => 'reopened it',
     canceled: () => 'canceled it',
   };
@@ -4077,7 +4091,7 @@
     if (!v || v.dataset.thread !== String(id)) {
       const part = (cls) => h('div', 'bd-' + cls);
       v = h('div', { class: 'view bd-view', 'data-thread': id }, part('top'),
-        h('div', 'page', h('div', 'page-in bd-page', part('head'), part('askp'), part('text'), part('log'), part('say'))));
+        h('div', 'page', h('div', 'page-in bd-page', part('head'), part('askp'), part('text'), part('files'), part('log'), part('say'))));
       fill(main, v);
     }
     const at = (cls) => v.querySelector('.bd-' + cls);
@@ -4127,8 +4141,116 @@
       const about = title.length > 140 ? th.text : rest.join('\n').trim();
       return about ? md(about) : null;
     });
+    draw('files', [th.files, BD.sending.get(id), [...BD.saved.keys()]], () => [
+      (th.files || []).length ? [h('h2', 'sec-title', 'Files', h('span', 'muted', String(th.files.length))), boardFileList(th.files, id)] : null,
+      boardAddFiles({ thread: id }, 'Add file')]);
     draw('log', [log, th.earlier, last && last.id], () => log.length ? h('ul', 'bd-thread', th.earlier ? h('li', 'prv-note', 'Older messages are left out here.') : null, log.map((m) => boardMessage(m, m === last))) : null);
     draw('say', 1, () => boardBox({ kind: 'say', id, label: 'Comment', placeholder: 'Comment. @name tells an agent.', button: 'Comment', busy: 'Sending…', op: (text) => ({ post: { thread: id, text } }) }));
+  }
+
+  // ---- files on the board: they go and come a piece per request
+
+  const BOARD_PIECE = 1 << 20;
+  const BOARD_FILE_MAX = 100 << 20;
+
+  // boardFileList lists files, in the view of thread id (0: the lists).
+  function boardFileList(files, id) {
+    return h('ul', 'list-card bd-filelist', files.map((f) => {
+      const from = !id ? f.project + (f.thread ? ' #' + f.thread : '')
+        : !f.thread ? 'of ' + f.project : f.thread !== id ? 'from #' + f.thread : '';
+      const ready = BD.saved.get(f.id);
+      const get = h('button', { type: 'button', class: 'bd-file', 'data-focus': 'file-' + f.id, title: 'Download ' + f.name,
+        onclick: () => (ready ? shareFile(ready, f.id) : boardDownload(f, get)) },
+      icon('file'), h('span', 'bd-main', h('span', 'bd-file-n', f.name),
+        h('span', 'prv-facts', h('span', null, ready ? 'Tap again to save' : fmtSize(Number(f.size || 0))),
+          from ? h('span', null, from) : null, boardWho(f.author, true), relTime(Number(f.createdAtMs), '', true))));
+      return h('li', null, get, iconBtn('x', 'Remove ' + f.name, () => boardForm({
+        title: 'Remove this file', sub: f.name, button: 'Remove', busy: 'Removing…',
+        body: h('p', 'field-hint', 'It is gone for everyone, agents too.'),
+        run: () => boardAct({ file: { action: 'BOARD_FILE_ACTION_REMOVE', id: f.id } }),
+      })));
+    }));
+  }
+
+  // boardAddFiles is the button that puts files into where ({thread} or
+  // {project}).
+  function boardAddFiles(where, label) {
+    const key = where.thread || where.project;
+    const busy = BD.sending.get(key);
+    const input = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => boardUpload(where, key, [...input.files]) });
+    return h('div', 'bd-file-add', input, h('button', { type: 'button', class: 'btn sm', disabled: !!busy, 'data-focus': 'add-file', onclick: () => input.click() }, icon('plus'), busy || label));
+  }
+
+  async function boardUpload(where, key, list) {
+    const big = list.find((f) => f.size > BOARD_FILE_MAX);
+    if (big) return void toast(`${big.name} is ${fmtSize(big.size)}: the board keeps files of at most ${fmtSize(BOARD_FILE_MAX)}.`, 'error');
+    const say = (text) => {
+      if (text) BD.sending.set(key, text);
+      else BD.sending.delete(key);
+      if (U.view === 'board') renderBoard();
+    };
+    try {
+      for (const f of list) {
+        let id = 0;
+        let offset = 0;
+        do {
+          say(`Sending ${f.name}… ${f.size ? Math.floor((offset / f.size) * 100) : 0}%`);
+          const piece = new Uint8Array(await f.slice(offset, offset + BOARD_PIECE).arrayBuffer());
+          const r = await boardOp({ file: { action: 'BOARD_FILE_ACTION_PUT', id, offset, data: toB64(piece), ...(id ? {} : { ...where, name: f.name, size: f.size }) } });
+          if (!r.files) throw new Error('the board did not take the file (is its machine’s fleet older?)');
+          id = r.files[0].id;
+          offset += piece.length;
+        } while (offset < f.size);
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    say('');
+    if (U.view === 'board') loadBoard();
+  }
+
+  function toB64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  async function boardDownload(f, btn) {
+    if (btn.getAttribute('aria-busy')) return;
+    btn.setAttribute('aria-busy', 'true');
+    const size = Number(f.size || 0);
+    try {
+      const pieces = [];
+      for (let offset = 0; offset < size;) {
+        const r = await boardOp({ file: { action: 'BOARD_FILE_ACTION_GET', id: f.id, offset } });
+        const piece = b64bytes(r.data);
+        if (!piece.length) throw new Error('it ends early');
+        pieces.push(piece);
+        offset += piece.length;
+      }
+      const file = new File(pieces, f.name, { type: 'application/octet-stream' });
+      // The share sheet wants a fresh tap, which the reading used up.
+      if (IOS && navigator.canShare && navigator.canShare({ files: [file] })) {
+        BD.saved.set(f.id, file);
+        renderBoard();
+      } else {
+        const url = URL.createObjectURL(file);
+        saveLink(url, f.name);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch (e) {
+      toast(`Could not download ${f.name}: ${e.message}`, 'error');
+    }
+    btn.removeAttribute('aria-busy');
+  }
+
+  function shareFile(file, id) {
+    navigator.share({ files: [file] }).then(() => {
+      BD.saved.delete(id);
+      renderBoard();
+    }, (e) => {
+      if (e.name !== 'AbortError') toast(`Could not save ${file.name}: ${e.message}`, 'error');
+    });
   }
 
   const boardBack = () => (small() ? null : h('a', { class: 'bd-back', href: '#/board' }, icon('chevron-left'), 'Board'));

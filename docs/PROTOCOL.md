@@ -1297,6 +1297,14 @@ stays as it was.
   or empty for anyone.
 - Agents hear of it through their queue (`Agent.queue`), typed in as
   `<fleet-message id="…" from="board" task="<thread>" no-reply="true">`.
+- `file` (`BoardFileRequest`) lists, adds, fetches and removes files kept
+  for a thread or a project. A request carries one piece of a file: `PUT`
+  sends at most 2 MiB at the offset reached so far (the first names the file
+  and its size, at most 100 MiB, the others its `id`), `GET` answers with
+  the piece that starts at `offset` in `BoardResponse.data`. Uploads with
+  neither thread nor project are taken by `PostBoardRequest.files`, and are
+  dropped after an hour otherwise. `read` and `claim` list the usable files
+  in `BoardThread.files`.
 - Between daemons the request goes over the dashboards' link as JSON,
   signed with the fleet key: `POST /api/board/call` to the board's machine,
   or, from one that cannot reach it, through the long poll that machine

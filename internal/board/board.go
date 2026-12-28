@@ -117,6 +117,8 @@ func (s *Store) Do(ctx context.Context, req *fleetv1.BoardRequest) (*fleetv1.Boa
 		resp, err = s.sync(ctx, a, op.Sync)
 	case *fleetv1.BoardRequest_Started:
 		resp, err = s.started(ctx, a, op.Started)
+	case *fleetv1.BoardRequest_File:
+		resp, err = s.fileOp(ctx, a, op.File)
 	default:
 		return nil, errf(Invalid, "this board does not know the request (is its machine's fleet older?)")
 	}
@@ -408,6 +410,9 @@ func (s *Store) thread(q querier, id, after uint32) (*fleetv1.BoardThread, error
 			break
 		}
 	}
+	if th.Files, err = filesFor(q, th); err != nil {
+		return nil, err
+	}
 	return th, nil
 }
 
@@ -465,6 +470,9 @@ func (s *Store) post(ctx context.Context, a *fleetv1.BoardActor, r *fleetv1.Post
 		var last uint32
 		switch {
 		case len(r.GetPlan()) > 0:
+			if len(r.GetFiles()) > 0 {
+				return errf(Invalid, "files go with one thread, not a plan: add them to the project or a task")
+			}
 			var err error
 			if ids, err = x.plan(a, r.GetProject(), r.GetPlan()); err != nil {
 				return err
@@ -493,6 +501,9 @@ func (s *Store) post(ctx context.Context, a *fleetv1.BoardActor, r *fleetv1.Post
 					return err
 				}
 				if strings.TrimSpace(r.GetText()) == "" {
+					if err := x.attachNote(a, th.GetProject(), tid, r.GetFiles()); err != nil {
+						return err
+					}
 					break
 				}
 			}
@@ -501,6 +512,9 @@ func (s *Store) post(ctx context.Context, a *fleetv1.BoardActor, r *fleetv1.Post
 				return err
 			}
 			if last, err = x.add(a, th.GetProject(), tid, "post", text); err != nil {
+				return err
+			}
+			if err := x.attachNote(a, th.GetProject(), tid, r.GetFiles()); err != nil {
 				return err
 			}
 			if err := x.tellReply(a, th, last, text); err != nil {
@@ -519,6 +533,9 @@ func (s *Store) post(ctx context.Context, a *fleetv1.BoardActor, r *fleetv1.Post
 				return err
 			}
 			ids = []uint32{id}
+			if err := x.attachNote(a, r.GetProject(), id, r.GetFiles()); err != nil {
+				return err
+			}
 			if r.GetTask() != nil {
 				if err := x.newTask(a, id, r.GetTask(), nil); err != nil {
 					return err

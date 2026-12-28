@@ -63,7 +63,7 @@ Without a command: where the board is, and its projects.`,
 	cmd.AddCommand(
 		newBoardWhoamiCmd(), newBoardHostCmd(), newBoardProjectsCmd(), newBoardMachinesCmd(),
 		newBoardReadCmd(), newBoardPostCmd(), newBoardReplyCmd(), newBoardEditCmd(),
-		newBoardTasksCmd(), newBoardWaitCmd(), newBoardTailCmd(),
+		newBoardTasksCmd(), newBoardWaitCmd(), newBoardTailCmd(), newBoardFilesCmd(),
 	)
 	return cmd
 }
@@ -477,6 +477,13 @@ func printThread(out io.Writer, th *fleetv1.BoardThread, after uint32) {
 		fmt.Fprintln(out)
 		printMessage(out, m, false)
 	}
+	// Last: what one can use stays in sight.
+	if files := th.GetFiles(); len(files) > 0 && after == 0 {
+		fmt.Fprintln(out, "\nfiles (fleet board files get <file>):")
+		for _, f := range files {
+			fmt.Fprintf(out, "  f%d %s (%s, %s)\n", f.GetId(), f.GetName(), board.FileSize(f.GetSize()), fileFrom(f, th.GetId()))
+		}
+	}
 }
 
 // eventText says what happened to a task, for messages that are no posts.
@@ -502,6 +509,10 @@ func eventText(m *fleetv1.BoardMessage) string {
 		return "asks"
 	case "unblocked":
 		return "answered"
+	case "file":
+		return "added"
+	case "file_removed":
+		return "removed"
 	}
 	return m.GetKind() + " it"
 }
@@ -539,6 +550,7 @@ func printMessage(out io.Writer, m *fleetv1.BoardMessage, where bool) {
 
 func newBoardPostCmd() *cobra.Command {
 	var tf textFlags
+	var attach []string
 	cmd := &cobra.Command{
 		Use:   "post <project|id> [text...]",
 		Short: "Start a thread in a project, or write in one",
@@ -558,15 +570,17 @@ several have the name).`,
 			} else {
 				r.Project = args[0]
 			}
-			return postBoard(cmd, r)
+			return postBoard(cmd, r, attach)
 		},
 	}
 	tf.add(cmd)
+	cmd.Flags().StringArrayVar(&attach, "attach", nil, attachHelp)
 	return cmd
 }
 
 func newBoardReplyCmd() *cobra.Command {
 	var tf textFlags
+	var attach []string
 	cmd := &cobra.Command{
 		Use:   "reply <id> [text...]",
 		Short: "Write in a thread",
@@ -583,15 +597,24 @@ the thread) gets it in their session, and every agent the text names with
 			if err != nil {
 				return err
 			}
-			return postBoard(cmd, &fleetv1.PostBoardRequest{Thread: id, Text: text})
+			return postBoard(cmd, &fleetv1.PostBoardRequest{Thread: id, Text: text}, attach)
 		},
 	}
 	tf.add(cmd)
+	cmd.Flags().StringArrayVar(&attach, "attach", nil, attachHelp)
 	return cmd
 }
 
-func postBoard(cmd *cobra.Command, r *fleetv1.PostBoardRequest) error {
+func postBoard(cmd *cobra.Command, r *fleetv1.PostBoardRequest, attach []string) error {
+	list, err := openUploads(cmd, attach, "")
+	if err != nil {
+		return err
+	}
+	defer closeUploads(list)
 	return withClient(cmd, func(ctx context.Context, c *client.Client) error {
+		if r.Files, err = attachments(ctx, c, list); err != nil {
+			return err
+		}
 		resp, err := ask(ctx, c, &fleetv1.BoardRequest{Op: &fleetv1.BoardRequest_Post{Post: r}})
 		if err != nil {
 			return err
@@ -856,6 +879,7 @@ func newTaskCreateCmd() *cobra.Command {
 		claim      bool
 		start      startFlags
 		asJSON     bool
+		attach     []string
 	)
 	cmd := &cobra.Command{
 		Use:   "create <project|id> [text...]",
@@ -902,7 +926,16 @@ list whose tasks may need each other by "key", or tasks there are by id:
 					return err
 				}
 			}
+			list, err := openUploads(cmd, attach, "")
+			if err != nil {
+				return err
+			}
+			defer closeUploads(list)
 			return withClient(cmd, func(ctx context.Context, c *client.Client) error {
+				// Sent first: the agent started for the task finds them.
+				if r.Files, err = attachments(ctx, c, list); err != nil {
+					return err
+				}
 				resp, err := ask(ctx, c, &fleetv1.BoardRequest{Op: &fleetv1.BoardRequest_Post{Post: r}})
 				if err != nil {
 					return err
@@ -922,6 +955,7 @@ list whose tasks may need each other by "key", or tasks there are by id:
 	f.StringSliceVar(&needs, "needs", nil, "ids of the tasks that must be completed first")
 	f.StringVar(&for_, "for", "", forHelp)
 	f.BoolVar(&claim, "claim", false, "claim it right away")
+	f.StringArrayVar(&attach, "attach", nil, attachHelp)
 	f.BoolVar(&asJSON, "json", false, "print JSON")
 	start.add(cmd)
 	return cmd
@@ -1110,6 +1144,7 @@ turn meanwhile. The task stays yours.`},
 
 func (a taskAction) command() *cobra.Command {
 	var tf textFlags
+	var attach []string
 	cmd := &cobra.Command{
 		Use: a.use, Short: a.short, Long: a.long, Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1121,10 +1156,34 @@ func (a taskAction) command() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return changeTask(cmd, &fleetv1.BoardTaskRequest{Id: id, Action: a.action, Text: text})
+			r := &fleetv1.BoardTaskRequest{Id: id, Action: a.action, Text: text}
+			if len(attach) == 0 {
+				return changeTask(cmd, r)
+			}
+			list, err := openUploads(cmd, attach, "")
+			if err != nil {
+				return err
+			}
+			defer closeUploads(list)
+			// They are in the thread before the task is done: who waits for
+			// it finds them.
+			if err := withClient(cmd, func(ctx context.Context, c *client.Client) error {
+				for _, u := range list {
+					if _, err := u.send(ctx, c, "", id); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			return changeTask(cmd, r)
 		},
 	}
 	tf.add(cmd)
+	if a.action == fleetv1.BoardAction_BOARD_ACTION_COMPLETE {
+		cmd.Flags().StringArrayVar(&attach, "attach", nil, attachHelp)
+	}
 	return cmd
 }
 

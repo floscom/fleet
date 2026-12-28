@@ -1459,6 +1459,7 @@ message BoardRequest {
     // Between daemons only.
     SyncBoardRequest sync = 20;
     BoardStartedRequest started = 21;
+    BoardFileRequest file = 22;
   }
 }
 
@@ -1479,6 +1480,54 @@ message BoardResponse {
   BoardWork work = 6;
   // Who the request counted as.
   BoardActor you = 7;
+  // file: the files listed, or the one added, fetched or removed.
+  repeated BoardFile files = 8;
+  // file GET: the piece of its bytes that starts at the offset asked for.
+  bytes data = 9;
+}
+
+// A file kept on the board for others to use: in a thread (a task's
+// input, or what came of it), or in a project for all of its work.
+message BoardFile {
+  uint32 id = 1;
+  string name = 2;
+  uint64 size = 3;
+  string project = 4;
+  // Its thread, 0 for a file of the project.
+  uint32 thread = 5;
+  BoardActor author = 6;
+  int64 created_at_ms = 7;
+}
+
+enum BoardFileAction {
+  BOARD_FILE_ACTION_UNSPECIFIED = 0;
+  // The files of a project ("shop/": all below it; empty: all), or with a
+  // thread those it can use: its own, those of the tasks it needs, and its
+  // project's.
+  BOARD_FILE_ACTION_LIST = 1;
+  // Adds a file, a piece at a time: the first names it and where it goes,
+  // the others bring the id it got and their offset. A file of the same
+  // name in the same place is replaced once all of it is there. With
+  // neither thread nor project it waits for a post to take it
+  // (PostBoardRequest.files).
+  BOARD_FILE_ACTION_PUT = 2;
+  BOARD_FILE_ACTION_GET = 3;
+  // For who added it, and people.
+  BOARD_FILE_ACTION_REMOVE = 4;
+}
+
+message BoardFileRequest {
+  BoardFileAction action = 1;
+  uint32 id = 2;
+  string project = 3;
+  // The id of any message in the thread.
+  uint32 thread = 4;
+  string name = 5;
+  // PUT, the first piece: the size of the whole file.
+  uint64 size = 6;
+  uint64 offset = 7;
+  // PUT: at most 2 MiB.
+  bytes data = 8;
 }
 
 // Someone who writes on the board: an agent, or a person (agent_id "").
@@ -1604,6 +1653,10 @@ message BoardThread {
   // post); earlier says older ones were left out.
   repeated BoardMessage messages = 11;
   bool earlier = 12;
+  // The files it can use (only in read and claim, and for the agent
+  // started for it): its own, those of the tasks it needs, and its
+  // project's.
+  repeated BoardFile files = 13;
 }
 
 enum BoardTaskState {
@@ -1711,6 +1764,9 @@ message PostBoardRequest {
   BoardTaskSpec task = 4;
   // Makes several tasks in project at once, or none on an error.
   repeated BoardTaskSpec plan = 5;
+  // Files added without a place (BoardFileRequest) that go with this
+  // thread or reply.
+  repeated uint32 files = 6;
 }
 message BoardTaskSpec {
   // A name for it in the plan, for other tasks' needs.

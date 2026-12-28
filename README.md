@@ -208,7 +208,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet queue add\|ls\|rm\|pause\|resume <agent> ...` | Queue messages for an agent; the daemon sends the next one each time it finishes a turn. |
 | `fleet msg <agent\|folder> <text...> [--wait [--timeout D]] [--new] [--no-reply] [--machine M]` | Send a [message to another agent](#messages-between-agents), or to the agent working in a folder (started for it if none runs), and get its answer back; `--machine` sends it to an agent on another machine of the fleet. For a new agent: `--agent`, `--name`, `--model`, `--effort`, `--pinned`, `--worktree`. |
 | `fleet msgs [id] [--wait] [-a] [--agent A] [--json]` | List the messages between agents (inside an agent: its own), or show one with its reply; `--wait` waits for the reply. |
-| `fleet board` / `board read` / `post` / `reply` / `tasks [create\|claim\|complete\|block\|assign\|...]` / `wait` / `machines` / `host [--here]` | The [board](#the-board) the whole fleet shares: projects, threads and tasks (`fleet board --help`). |
+| `fleet board` / `board read` / `post` / `reply` / `tasks [create\|claim\|complete\|block\|assign\|...]` / `files [add\|get\|rm]` / `wait` / `machines` / `host [--here]` | The [board](#the-board) the whole fleet shares: projects, threads and tasks (`fleet board --help`). |
 | `fleet tasks` / `tasks setup [--quiet M] [--max M]` / `tasks start <ticket>` | Show the [task trackers](#task-trackers) fleet takes work from (account, queue, batches in work, tickets waiting, projects and their folders), create the account's queue (Rome: a pull webhook), or start an agent on a ticket now. `--source S` picks the source when there are several. |
 | `fleet rome link <ticket> [--agent A]` / `fleet rome unlink` (also `fleet tasks link`/`unlink`) | Link a session (the one it runs in, by `FLEET_AGENT_ID`) to a ticket, or unlink it: see [linked sessions](#task-trackers). |
 | `fleet rome end [--agent A] [--source S]` (also `fleet tasks end`) | End a session's agent session in Rome now (the one it runs in, by `FLEET_AGENT_ID`): its open ship asks are withdrawn, its grants stop counting, and it gets no heartbeat until it has new work. fleet does this on its own when the session is no longer needed: see [presence](#task-trackers). |
@@ -381,6 +381,12 @@ fleet board tasks complete 1 "Done on branch fleet/task-1"
   notification; for a task another agent made, only when that one has not
   answered within 5 minutes. Your answer goes into the session and the
   task goes on.
+- **Files for the next one.** `fleet board files add 1 report.pdf` (or
+  `--attach` on `tasks create`, `tasks complete`, `post` and `reply`) keeps a
+  file with a task, `files add shop brand.zip` with a project. Whoever claims
+  the task, or a task that needs it, is shown them and fetches them with
+  `fleet board files get f1`, on any machine; the dashboard lists, adds and
+  downloads them too. Up to 100 MB each, stored in `board.db`.
 - **A plan at once.** `fleet board tasks create shop --file plan.json` makes
   several tasks that need each other (`fleet board tasks create --help`).
 - The [built-in skill](#built-in-skills) `fleet-board` tells agents when to

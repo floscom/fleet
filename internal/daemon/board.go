@@ -846,6 +846,19 @@ func startText(th *fleetv1.BoardThread) string {
 		}
 		s.WriteString("\n")
 	}
+	if files := th.GetFiles(); len(files) > 0 {
+		s.WriteString("\nFiles on the board for it (fetch with fleet board files get <file>):\n")
+		for _, f := range files {
+			from := ""
+			switch {
+			case f.GetThread() == 0:
+				from = ", of the project"
+			case f.GetThread() != id:
+				from = fmt.Sprintf(", from #%d", f.GetThread())
+			}
+			fmt.Fprintf(&s, "  f%d %s (%s%s)\n", f.GetId(), f.GetName(), board.FileSize(f.GetSize()), from)
+		}
+	}
 	var posts []string
 	left := maxStartThread
 	msgs := th.GetMessages()
@@ -870,7 +883,8 @@ Work on it until it is finished, then end it in one of these ways:
 - done: fleet board tasks complete %[1]d "<what you did, and where it is: branch, commit, pull request, files>"
 - you need an answer to go on: fleet board tasks block %[1]d "<question>", then end your turn; the answer comes to you
 - it cannot be done: fleet board tasks fail %[1]d "<why>"
-Write what others should know on the way into its thread: fleet board reply %[1]d "<text>"`, id)
+Write what others should know on the way into its thread: fleet board reply %[1]d "<text>"
+Files others need from you (not committed to a repository they have): fleet board files add %[1]d <path>...`, id)
 	return s.String()
 }
 

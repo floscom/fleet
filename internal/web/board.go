@@ -290,6 +290,9 @@ func boardChanges(req *fleetv1.BoardRequest) bool {
 	switch req.GetOp().(type) {
 	case *fleetv1.BoardRequest_EditProject, *fleetv1.BoardRequest_Post, *fleetv1.BoardRequest_Edit, *fleetv1.BoardRequest_Task:
 		return true
+	case *fleetv1.BoardRequest_File:
+		a := req.GetFile().GetAction()
+		return a == fleetv1.BoardFileAction_BOARD_FILE_ACTION_PUT || a == fleetv1.BoardFileAction_BOARD_FILE_ACTION_REMOVE
 	}
 	return false
 }

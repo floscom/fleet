@@ -2899,6 +2899,19 @@ li:first-child > .perm-other { border-top: 0; }
 .bd-ev.completed .md { border-color: var(--green); }
 .bd-ev:is(.failed, .start_failed) .md { border-color: var(--red); }
 .bd-say { margin-top: 14px; }
+.bd-view .bd-files { margin-top: 20px; }
+.bd-view .bd-files .sec-title { margin: 0 0 8px; }
+.list-card.bd-filelist { list-style: none; margin: 0; padding: 0; }
+.bd-filelist > li { display: flex; align-items: center; gap: 4px; padding-right: 8px; border-top: 1px solid var(--line-soft); }
+.bd-filelist > li:first-child { border-top: 0; }
+.bd-file { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 10px; padding: 9px 8px 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bd-file > .i { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--fg-3); }
+.bd-file:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--r-md); }
+.bd-file[aria-busy] { opacity: 0.5; cursor: progress; }
+@media (hover: hover) { .bd-file:hover .bd-file-n { text-decoration: underline; text-underline-offset: 2px; } }
+.bd-file-n { font-size: 14px; line-height: 20px; font-weight: 550; overflow-wrap: anywhere; }
+.bd-file-add { margin-top: 8px; }
+.bd-file-add .btn .i { width: 14px; height: 14px; }
 .bd-box { display: flex; flex-direction: column; gap: 8px; }
 .bd-box-f { display: flex; justify-content: flex-end; }
 @media (max-width: 639px) {
