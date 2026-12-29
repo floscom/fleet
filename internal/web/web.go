@@ -119,6 +119,9 @@ type Source interface {
 	// known, whether they are installed, which account they are logged in
 	// with, and how much of the limits is used.
 	Usage(ctx context.Context) []AgentUsage
+	// Tokens reports the tokens the sessions of this machine used in the
+	// last days days, today included (0: ever).
+	Tokens(days int) TokenReport
 	// HostStats reads how this machine is doing.
 	HostStats(ctx context.Context) *fleetv1.HostStats
 	// Update reports how the daemon keeps itself up to date, and can

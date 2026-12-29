@@ -39,7 +39,7 @@ component), `theme.js` (applies the theme before the first paint) and
   CLI's logo; its state is a badge on the avatar, like presence in a
   messenger. Notes are sticky notes on the row and pinned in the chat.
 - Views: Sessions (sidebar) · Chat · New session · Pull requests ·
-  Board · Permissions · Devices · Settings. Pull requests sorts what the sessions
+  Board · Permissions · Tokens · Devices · Settings. Pull requests sorts what the sessions
   opened by what each needs (ready to merge, needs a look, waiting) so
   merging is a scan and a tap; a link under New session (an icon with the
   count on phones) leads there. Permissions lists the tool calls sessions
@@ -58,6 +58,14 @@ component), `theme.js` (applies the theme before the first paint) and
   the result on top, then the text, the thread and a comment field. Its
   link (under Pull requests; on phones a line above the search, once a
   board is kept) counts the open tasks, amber while one needs an answer.
+  Tokens is what the sessions used in a period: one large number (new
+  tokens: input, cache writes, output) with its parts, bars per day (per
+  week past 62 days), shares by model and machine, then the sessions, the
+  most first. Cache reads are 10 to 50 times as many, so they stand beside
+  as text and are never drawn on the same scale. One measure, one neutral
+  colour: colours mean states here. The bar under the pointer is read out
+  in the line above the chart, no tooltip. The link has no count; phones
+  get there from Devices, the chat's "…" and Search.
   Search (Ctrl/Cmd+K) is a dialog over any view: sessions, folders and
   views in one list, best match first; it answers within a frame, so it
   works on a text made once per session, not on the rows.

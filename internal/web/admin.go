@@ -276,6 +276,7 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("POST /api/fs", s.apiMakeDir)
 	admin.HandleFunc("GET /api/adapters", s.apiAdapters)
 	admin.HandleFunc("GET /api/usage", s.apiUsage)
+	admin.HandleFunc("GET /api/tokens", s.apiTokens)
 	admin.HandleFunc("GET /api/host", s.apiHostStats)
 	admin.HandleFunc("GET /api/update", s.apiUpdate)
 	admin.HandleFunc("POST /api/update", s.apiUpdate)

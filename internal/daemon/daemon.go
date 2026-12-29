@@ -89,6 +89,8 @@ type daemon struct {
 	usage usageCache
 	// accounts caches who each agent CLI is logged in with (usage.go).
 	accounts accountCache
+	// tokens is what the sessions used (tokens.go).
+	tokens tokenLedger
 
 	// upd is where the daemon stands with updates (update.go).
 	upd updater
@@ -150,6 +152,7 @@ func Run(ctx context.Context, opts Options) error {
 		docker:  &sandbox.Docker{Binary: cfg.Sandbox.DockerOrDefault()},
 		conns:   map[*conn]struct{}{},
 		usage:   usageCache{path: config.Path("usage.json")},
+		tokens:  tokenLedger{path: config.Path("tokens.json")},
 
 		sbProbed: map[string]bool{},
 		sbFleet:  map[string]string{},
@@ -280,6 +283,11 @@ func Run(ctx context.Context, opts Options) error {
 	go func() {
 		defer bg.Done()
 		d.agents.pullLoop(ctx)
+	}()
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		d.agents.tokenLoop(ctx)
 	}()
 	bg.Add(1)
 	go func() {

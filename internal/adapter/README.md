@@ -94,7 +94,14 @@ Shared helpers:
    `adapter.WorkDetector`. `WorkGone` gets the detail and the visible
    screen, and reports when the screen no longer shows that work; three
    such screens in a row make the agent idle.
-12. Register it in `cmd/fleet`. Test argv construction, generated files
+12. Tokens (optional): if the CLI records the tokens it uses in its
+    transcript, implement `adapter.TokenCounter`. `TokenFiles` lists the
+    transcript and those of the session's subagents; `TokenLine` gets every
+    line of them in order and returns what one reply used. Give each reply
+    its `ID` when the CLI repeats it on several lines or files: a session
+    counts an ID once. No token may be in two fields, so take cached tokens
+    out of an input count that includes them.
+13. Register it in `cmd/fleet`. Test argv construction, generated files
     (parse them back), and `HandleHook` with payloads captured from the
     real CLI.
 

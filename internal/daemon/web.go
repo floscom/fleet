@@ -99,6 +99,8 @@ func (s *webSource) Adapters(ctx context.Context) []web.Adapter {
 	return out
 }
 
+func (s *webSource) Tokens(days int) web.TokenReport { return s.d.agents.tokenReport(days, time.Now()) }
+
 func (s *webSource) HostStats(ctx context.Context) *fleetv1.HostStats {
 	return s.d.hostStats(ctx)
 }
@@ -270,6 +272,9 @@ func (s *webSource) Chat(agent string) (web.Chat, error) {
 	c := web.Chat{Agent: a, Path: path, Parse: parse, Image: s.imager(a), Asks: s.d.agents.asksOf(a.GetId()), StartedAtMs: s.d.agents.startedAt(a.GetId())}
 	if info, ok, err := s.d.agents.model(a.GetId()); err == nil && ok {
 		c.Model = webModel(info)
+	}
+	if t, ok := s.d.agents.agentTokens(a.GetId()); ok {
+		c.Tokens = &t
 	}
 	return c, nil
 }

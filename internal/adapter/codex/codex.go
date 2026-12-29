@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"fleet/internal/adapter"
 	"fleet/internal/adapter/detect"
@@ -44,6 +45,8 @@ type codex struct {
 	extraArgs []string
 	// models is what was read of Codex's model list (model.go).
 	models modelCache
+	// heads are the rolloutHeads read, by file (tokens.go).
+	heads sync.Map
 }
 
 // New returns the Codex adapter. binaryOverride replaces the binary search

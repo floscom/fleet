@@ -2923,3 +2923,45 @@ li:first-child > .perm-other { border-top: 0; }
   .bd-acts .btn { height: 40px; flex: 1 1 auto; font-size: 13.5px; }
   .bd-box-f .btn { height: 44px; flex: 1; }
 }
+
+/* ------------------------------------------------------------- tokens */
+
+.tk-note { margin-top: 14px; font-size: 13px; color: var(--fg-3); }
+.tk-note + .tk-note { margin-top: 4px; }
+.tk-sum { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 40px; margin-top: 8px; }
+.tk-hero strong { display: block; font-size: 40px; line-height: 44px; font-weight: 650; letter-spacing: -0.02em; }
+.tk-hero span { font-size: 14px; color: var(--fg-3); }
+.tk-split { display: grid; grid-template-columns: auto auto; gap: 2px 20px; margin: 0; font-size: 13px; line-height: 20px; color: var(--fg-3); }
+.tk-split dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.tk-split .sum { color: var(--fg); font-weight: 600; }
+.tk-split dt.part { padding-left: 12px; }
+.tk .tk-split { min-width: 250px; }
+
+/* The days as bars: one colour, as they are one measure. */
+.tk-chart { margin-top: 28px; }
+.tk-read { font-size: 13px; line-height: 20px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.tk-read strong { margin-right: 6px; font-weight: 600; color: var(--fg-2); }
+.tk-plot { display: flex; height: 140px; margin-top: 6px; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line); touch-action: pan-y; }
+.tk-col { flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; padding: 0 1px; }
+.tk-bar { width: 100%; max-width: 40px; border-radius: 4px 4px 0 0; background: var(--fg-3); }
+.tk-plot.many .tk-bar { border-radius: 2px 2px 0 0; }
+.tk-col.on { background: var(--bg-hover); }
+.tk-col.on .tk-bar { background: var(--fg); }
+.tk-ticks { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
+.tk-ticks.each span { flex: 1; text-align: center; }
+
+.tk-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 0 40px; }
+.tk .meter { grid-template-columns: 120px minmax(0, 1fr) 104px; }
+.tk .meter-fill { background: var(--fg-3); }
+.tk-n { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 12px; line-height: 18px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.tk-n strong { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--fg); }
+.tk-gone { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px 13px; }
+.tk-more { margin-top: 12px; font-size: 13px; }
+@media (max-width: 639px) {
+  .tk .page-acts { margin-left: 0; width: 100%; }
+  .tk .page-acts .seg { width: 100%; }
+  .tk .page-acts .seg button { flex: 1; justify-content: center; }
+  .tk .tk-split { width: 100%; }
+  .tk-gone { padding: 12px 12px 13px; gap: 10px; }
+  .tk-more { min-height: 40px; }
+}

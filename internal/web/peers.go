@@ -229,7 +229,7 @@ func forwardable(method, rest string) bool {
 	switch method {
 	case http.MethodGet:
 		switch rest {
-		case "session", "fs", "adapters", "usage", "host", "update", "roots", "repos", "agents", "workflows":
+		case "session", "fs", "adapters", "usage", "tokens", "host", "update", "roots", "repos", "agents", "workflows":
 			return true
 		}
 		return agentRoute(rest, "chat", "screen", "permissions", "workflows", "image", "media", "files", "file", "raw", "dir", "pull") || workflowChatRoute(rest, "chat", "image")

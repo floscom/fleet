@@ -104,6 +104,9 @@ type Chat struct {
 	// Model is the model and effort the session runs at; nil when its
 	// adapter offers no choice of model.
 	Model *Model
+	// Tokens is what the agent used so far, its subagents included; nil
+	// while nothing is counted.
+	Tokens *adapter.Tokens
 	// Image reads image n of a transcript line; nil when the adapter keeps
 	// no images.
 	Image func(line []byte, n int) (mediaType string, data []byte, ok bool)
@@ -582,6 +585,9 @@ type chatReply struct {
 	// Model is the model and effort the session runs at, if its adapter
 	// offers a choice.
 	Model *Model `json:"model,omitempty"`
+	// Tokens is what the agent used so far, its subagents included, if any
+	// is counted.
+	Tokens *adapter.Tokens `json:"tokens,omitempty"`
 	// Asks are the questions the agent waits on, in the order it shows
 	// them; answer them with POST .../answer.
 	Asks []ask.Pending `json:"asks"`
@@ -620,7 +626,7 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, find func() (
 			s.writeSourceError(w, err)
 			return
 		}
-		reply := chatReply{Agent: agentOf(c.Agent), File: fileKey(c.Path), Entries: []transcript.Entry{}, Model: c.Model, Asks: nonNil(c.Asks)}
+		reply := chatReply{Agent: agentOf(c.Agent), File: fileKey(c.Path), Entries: []transcript.Entry{}, Model: c.Model, Tokens: c.Tokens, Asks: nonNil(c.Asks)}
 		switch {
 		case c.Path == "":
 			reply.Reset = file != ""
@@ -635,7 +641,7 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, find func() (
 			err = reply.tail(c)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			reply = chatReply{Agent: reply.Agent, Entries: []transcript.Entry{}, Reset: file != "", Model: c.Model, Asks: reply.Asks}
+			reply = chatReply{Agent: reply.Agent, Entries: []transcript.Entry{}, Reset: file != "", Model: c.Model, Tokens: c.Tokens, Asks: reply.Asks}
 			err = nil
 		}
 		if err != nil {

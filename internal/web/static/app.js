@@ -54,7 +54,7 @@
 
   // What the page shows, and choices kept in this browser.
   const U = {
-    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions', 'board'
+    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions', 'tokens', 'board'
     key: '', // agent key of the session shown
     thread: 0, // the task or thread of the board shown, 0 for its lists
     groupBy: load('fleet.groupBy', 'folder'),
@@ -283,12 +283,13 @@
       : `${(n / (1 << 20)).toFixed(n < 10 << 20 ? 1 : 0)} MB`);
   const fmtBytes = (n) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
 
-  // fmtTokens shortens a token count: 812, 9.4k, 748k, 1.2M.
+  // fmtTokens shortens a token count: 812, 9.4k, 748k, 1.2M, 3.9B.
   function fmtTokens(n) {
     n = n || 0;
     if (n < 1000) return String(n);
-    if (n < 1e6) return (n / 1000).toFixed(n < 1e4 ? 1 : 0) + 'k';
-    return (n / 1e6).toFixed(1) + 'M';
+    if (n < 999500) return (n / 1000).toFixed(n < 1e4 ? 1 : 0) + 'k';
+    if (n < 999.95e6) return (n / 1e6).toFixed(1) + 'M';
+    return (n / 1e9).toFixed(1) + 'B';
   }
 
   function shortPath(p) {
@@ -575,12 +576,12 @@
   // --------------------------------------------------------------- routes
   //
   // The address names the view: #/ (phones: the session list; desktops: a
-  // new session), #/new, #/devices, #/teams, #/prs, #/permissions, #/board,
+  // new session), #/new, #/devices, #/teams, #/prs, #/permissions, #/tokens, #/board,
   // #/board/<task or thread> and #/s/<agent key>. A `fleet web`
   // link's #token=... is taken before (takeLinkToken).
 
   function parseRoute() {
-    const m = /^#\/(s|new|devices|teams|prs|permissions|board)(?:\/(.+))?$/.exec(location.hash);
+    const m = /^#\/(s|new|devices|teams|prs|permissions|tokens|board)(?:\/(.+))?$/.exec(location.hash);
     if (!m) return { view: 'home', key: '' };
     if (m[1] === 'board') return { view: 'board', key: '', thread: parseInt(m[2], 10) || 0 };
     if (m[1] === 's') {
@@ -642,6 +643,7 @@
     renderPRNav();
     renderPermNav();
     renderBoardNav();
+    $('tokens-nav')?.setAttribute('aria-current', U.view === 'tokens' ? 'page' : 'false');
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
@@ -688,6 +690,7 @@
     if (U.view === 'teams') return renderTeams();
     if (U.view === 'prs') return renderPulls();
     if (U.view === 'permissions') return renderPerms();
+    if (U.view === 'tokens') return admin ? showTokens() : lockedView(main);
     if (U.view === 'board') return renderBoard();
     // Phones: the list is the screen; whatever main showed slides away.
     if (U.view === 'home' && small()) return;
@@ -936,6 +939,7 @@
       h('a', { id: 'board-nav', class: 'nav-link not-phone', href: '#/board', title: 'Board' }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { id: 'board-nav-phone', class: 'nav-link on-phone', href: '#/board', hidden: true }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' }), icon('chevron-right', 'i-sm')),
       h('a', { id: 'perm-nav', class: 'nav-link not-phone', href: '#/permissions', title: 'Permissions' }, icon('shield'), h('span', 'grow', 'Permissions'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+      h('a', { id: 'tokens-nav', class: 'nav-link not-phone', href: '#/tokens', title: 'Tokens' }, icon('chart'), h('span', 'grow', 'Tokens')),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Group sessions', title: 'Group sessions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => groupMenu(ev.currentTarget) }, icon('sliders', 'i-sm'))));
@@ -4472,7 +4476,7 @@
     if (chat.open) leaveChat();
     chat.seq++;
     Object.assign(chat, {
-      open: true, host, id, agent: findAgent(host, id), sending: false, held: false, model: null, switching: false, switchedAt: 0,
+      open: true, host, id, agent: findAgent(host, id), sending: false, held: false, model: null, tokens: null, switching: false, switchedAt: 0,
       interrupting: false, queueing: false, asks: [], askForm: null, images: [], videos: [], secrets: [], keys: false, gitUI: {},
     });
     chat.answered.clear();
@@ -4496,6 +4500,7 @@
       onReply: (r) => {
         if (r.agent) chatAgent(chat.host, r.agent);
         chatModel(r.model);
+        chatTokens(r.tokens);
         chatAsks(r.asks);
         // The media follow: in full at first, then with each image; so do
         // the files (read when the session opens, a shell has no chat), a
@@ -4632,6 +4637,11 @@
         g.operation || g.conflicts ? h('span', 'dirty', g.operation || 'conflicts') : null,
         !g.upstream && g.branch && !isFinished(a) ? h('span', 'muted', 'not pushed') : null] : 'Pull requests'));
     }
+    C.tokens = chat.tokens ? h('button', { type: 'button', class: 'meta-btn hide-phone', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: (ev) => tokensPop(ev.currentTarget) }) : null;
+    if (C.tokens) {
+      paintChatTokens();
+      meta.push(C.tokens);
+    }
     for (const p of (a.pullRequests || []).filter(prOpen).slice(-2)) meta.push(h('span', 'hide-phone', prChip(p)));
     if (a.task) {
       const t = a.task;
@@ -4680,6 +4690,7 @@
           if (small()) el.append(mi({ icon: 'terminal', label: 'Terminal', onSelect: () => { close(false); openInsp('terminal'); } }));
         }
       }
+      if (small() && chat.tokens) el.append(mi({ icon: 'chart', label: 'Tokens', sub: tokensSay(chat.tokens), onSelect: () => { close(false); tokensPop(anchor); } }));
       if (PANE) el.append(mi({ icon: 'panel-left', label: 'Open on the left', sub: 'the left one comes here', onSelect: () => { close(false); PANE.swap(); } }));
       if (!small()) el.append(mi({ icon: 'external', label: 'Open in a new window', kbd: keyboard() ? (MAC ? '⌘⇧ click' : 'Ctrl+Shift+click') : null, onSelect: () => { close(false); openWindow(agentKey(chat.host, a.id)); } }));
       el.append(
@@ -5233,6 +5244,34 @@
     if (same(m || null, chat.model)) return;
     chat.model = m || null;
     if (C.comp) C.comp.update();
+  }
+
+  // chatTokens takes what the session used so far, its subagents included,
+  // from a chat reply. The header's count changes in place: drawing the
+  // header again would take the focus from its buttons.
+  function chatTokens(t) {
+    if (same(t || null, chat.tokens)) return;
+    const had = !!chat.tokens;
+    chat.tokens = t || null;
+    if (had && t && C.tokens) paintChatTokens();
+    else renderChatHead();
+    if (MENU && MENU.repaint && MENU.o.label === 'Tokens') MENU.repaint();
+  }
+
+  function paintChatTokens() {
+    fill(C.tokens, icon('chart'), h('span', null, fmtTokens(newTokens(chat.tokens))));
+    C.tokens.title = 'Tokens used: ' + tokensSay(chat.tokens);
+    C.tokens.setAttribute('aria-label', C.tokens.title);
+  }
+
+  function tokensPop(anchor) {
+    openMenu(anchor, (el, close, menu) => {
+      menu.repaint = () => fill(el, h('div', 'pop-pad use-pop',
+        h('div', 'ag-h', icon('chart', 'i-sm'), 'Tokens this session used'),
+        tokenSplit(chat.tokens || {}),
+        h('p', 'ag-none', 'Its subagents included. ', h('a', { class: 'link-btn', href: '#/tokens', onclick: () => close(false) }, 'All sessions'))));
+      menu.repaint();
+    }, { label: 'Tokens', role: 'dialog' });
   }
 
   // switchChatModel switches the session to model and/or effort; a new
@@ -10435,6 +10474,267 @@
     }
   }
 
+  // ----------------------------------------------------------------- tokens
+  //
+  // #/tokens: what the sessions of every machine used in a period, added up
+  // by day, model and machine, and each session's share. Each daemon counts
+  // its own (GET /api/tokens). The numbers are new tokens; those read again
+  // from the prompt cache are many times as many and stand beside them.
+
+  const TK_STALE_MS = 30000;
+  const TK_PERIODS = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All']];
+  const TK_TOP = 10; // sessions listed at first
+  const TK_WEEKLY = 62; // more days than this are drawn as weeks
+  const TK = {
+    days: load('fleet.tokenDays', 7),
+    got: new Map(), // `${days} ${machine}` -> {at, busy, r (TokenReport), error}
+    all: false, // every session shows
+    timer: 0,
+  };
+  if (!TK_PERIODS.some(([d]) => d === TK.days)) TK.days = 7;
+
+  const newTokens = (t) => (t.input || 0) + (t.cacheWrite || 0) + (t.output || 0);
+  const tokensSay = (t) => `${fmtTokens(newTokens(t))} new` + (t.cacheRead ? ` · ${fmtTokens(t.cacheRead)} cached` : '');
+
+  function addTokens(sum, t) {
+    for (const k of ['input', 'cacheWrite', 'cacheRead', 'output']) sum[k] = (sum[k] || 0) + (t[k] || 0);
+    return sum;
+  }
+
+  // tokenSplit is what tokens t are made of, as a list.
+  function tokenSplit(t) {
+    const row = (what, n, cls, title) => [h('dt', { class: cls, title }, what), h('dd', { class: cls, title: (n || 0).toLocaleString() }, fmtTokens(n))];
+    return h('dl', 'tk-split',
+      row('New tokens', newTokens(t), 'sum', 'Input, cache writes and output'),
+      row('Input', t.input, 'part', 'Sent to the model, not cached'),
+      row('Written to the cache', t.cacheWrite, 'part', 'Sent to the model and kept in its prompt cache'),
+      row('Output', t.output, 'part', 'What the model wrote, its thinking included'),
+      row('Read from the cache', t.cacheRead, 'sum', 'The conversation so far, read again with every reply'));
+  }
+
+  const tokenHosts = () => machines().filter((m) => hostUp(m.state));
+
+  function showTokens() {
+    renderTokens();
+    loadTokens();
+  }
+
+  // loadTokens asks the machines whose answer for the period is missing or
+  // old, and again while the view shows.
+  function loadTokens() {
+    clearTimeout(TK.timer);
+    if (!admin || U.view !== 'tokens') return;
+    TK.timer = setTimeout(loadTokens, TK_STALE_MS);
+    if (document.hidden) return;
+    const days = TK.days;
+    for (const { id } of tokenHosts()) {
+      const key = `${days} ${id}`;
+      const g = TK.got.get(key) || { at: 0, busy: false, r: null, error: '' };
+      if (g.busy || Date.now() - g.at < TK_STALE_MS - 1000) continue;
+      TK.got.set(key, g);
+      g.busy = true;
+      api('GET', (id ? `/api/hosts/${encodeURIComponent(id)}` : '/api') + '/tokens?days=' + days).then((r) => {
+        g.r = r;
+        g.error = '';
+      }, (e) => {
+        g.error = e.message;
+        g.old = e.status === 404; // a daemon from before tokens were counted
+        if (g.old) g.r = null;
+      }).finally(() => {
+        g.busy = false;
+        g.at = Date.now();
+        if (U.view === 'tokens' && TK.days === days) renderTokens();
+      });
+    }
+  }
+
+  const dayDate = (day) => {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  };
+  const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  // tokenBars makes the chart's bars of byDay (day -> tokens): one per day
+  // from the period's first to today, those without any too, or one per
+  // week when they are many.
+  function tokenBars(byDay, today, days) {
+    const end = dayDate(today);
+    const start = dayDate(days ? today : [...byDay.keys(), today].sort()[0]);
+    if (days) start.setDate(start.getDate() - days + 1);
+    const weekly = Math.round((end - start) / DAY) >= TK_WEEKLY;
+    if (weekly) start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    const bars = [];
+    for (const d = start; d <= end; d.setDate(d.getDate() + 1)) {
+      if (!weekly || d.getDay() === 1) {
+        bars.push({ label: (weekly ? 'Week of ' : WEEKDAY(d) + ', ') + MONTH_DAY(d), tick: MONTH_DAY(d), t: {} });
+      }
+      addTokens(bars[bars.length - 1].t, byDay.get(dayKey(d)) || {});
+    }
+    return bars;
+  }
+
+  // tokenChart draws bars; the one under the pointer (or the last touched)
+  // is read out above, else the highest.
+  function tokenChart(bars) {
+    const top = bars.reduce((m, b) => (newTokens(b.t) > newTokens(m.t) ? b : m), bars[0]);
+    const max = newTokens(top.t);
+    const says = (b) => `${b.label}: ${newTokens(b.t) ? tokensSay(b.t) : 'nothing'}`;
+    const read = h('p', 'tk-read');
+    const show = (b) => fill(read, b ? [h('strong', null, b.label), ' ', newTokens(b.t) ? tokensSay(b.t) : 'nothing']
+      : [h('strong', null, 'Most: ' + top.label), ' ', tokensSay(top.t)]);
+    show(null);
+    const cols = bars.map((b) => {
+      const n = newTokens(b.t);
+      const bar = h('span', 'tk-bar');
+      bar.style.height = n ? `max(2px, ${(100 * n) / max}%)` : '0';
+      const on = () => {
+        plot.querySelector('.on')?.classList.remove('on');
+        col.classList.add('on');
+        show(b);
+      };
+      const col = h('span', { class: 'tk-col', onpointerenter: on, onpointerdown: on }, bar);
+      return col;
+    });
+    const plot = h('div', {
+      class: 'tk-plot' + (bars.length > 14 ? ' many' : ''), role: 'img', 'aria-label': 'New tokens over time. ' + bars.filter((b) => newTokens(b.t)).map(says).join('; '),
+      onpointerleave: (ev) => {
+        if (ev.pointerType !== 'mouse') return;
+        plot.querySelector('.on')?.classList.remove('on');
+        show(null);
+      },
+    }, cols);
+    // Few bars have a label each, many the first, the middle and the last.
+    const each = bars.length <= 7;
+    const ticks = each ? bars : [bars[0], bars[Math.floor((bars.length - 1) / 2)], bars[bars.length - 1]];
+    return h('div', 'tk-chart', read, plot,
+      h('div', { class: 'tk-ticks' + (each ? ' each' : ''), 'aria-hidden': 'true' }, ticks.map((b) => h('span', null, b.tick))));
+  }
+
+  // tokenShares lists parts of the whole ({name, title, t}) as bars.
+  function tokenShares(title, parts, whole) {
+    return h('section', { class: 'tk-shares', 'aria-label': title }, h('h2', 'sec-title', title),
+      parts.map((x) => {
+        const n = newTokens(x.t);
+        const pct = whole ? (100 * n) / whole : 0;
+        return meter(x.name, pct, `${fmtTokens(n)} · ${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%`, Infinity, Infinity, `${x.title || x.name}: ${tokensSay(x.t)}`);
+      }));
+  }
+
+  function tokenRow({ s, host }) {
+    const a = findAgent(host, s.agent);
+    const name = a ? label(a) : s.title || s.name;
+    const facts = [
+      tokenHosts().length > 1 ? hostName(host) : '',
+      shortPath(s.path || ''),
+      s.model,
+    ].filter(Boolean).map((x) => h('span', 'trunc', x));
+    if (s.gone) facts.push(h('span', null, 'deleted'));
+    const inner = [
+      h('span', 'prv-ic', logo(s.adapter)),
+      h('span', 'bd-main', h('span', 'bd-title', name), h('span', 'prv-facts', facts, s.lastMs ? relTime(s.lastMs, '', true) : null)),
+      h('span', { class: 'tk-n', title: tokensSay(s.tokens) }, h('strong', null, fmtTokens(newTokens(s.tokens))),
+        h('span', null, s.tokens.cacheRead ? `+ ${fmtTokens(s.tokens.cacheRead)} cached` : '')),
+    ];
+    return h('li', 'bd-row', s.gone ? h('div', 'tk-gone', inner) : h('a', { href: chatHash(host, s.agent), 'data-focus': 'tk-' + agentKey(host, s.agent) }, inner));
+  }
+
+  function renderTokens() {
+    const main = $('main');
+    const page = main.querySelector('.page');
+    const top = page ? page.scrollTop : 0;
+    const focused = main.contains(document.activeElement) ? document.activeElement.dataset.focus : '';
+    const lead = leadBtn();
+    const hosts = tokenHosts();
+    const got = hosts.map((m) => ({ m, g: TK.got.get(`${TK.days} ${m.id}`) || {} }));
+    const have = got.filter((x) => x.g.r);
+
+    const sum = {};
+    const byDay = new Map();
+    const byModel = new Map();
+    const parts = [];
+    let sessions = [];
+    let count = 0;
+    let today = '';
+    for (const { m, g: { r } } of have) {
+      const own = {};
+      for (const d of r.byDay) {
+        addTokens(own, d.tokens);
+        byDay.set(d.day, addTokens(byDay.get(d.day) || {}, d.tokens));
+      }
+      addTokens(sum, own);
+      parts.push({ name: m.name.replace(/\.local$/, ''), title: m.name, t: own });
+      for (const x of r.byModel) {
+        const key = x.adapter + ' ' + x.model;
+        const cur = byModel.get(key) || { name: x.model.replace(/^claude-/, '') || 'unknown model', title: x.model || x.adapter, t: {} };
+        addTokens(cur.t, x.tokens);
+        byModel.set(key, cur);
+      }
+      sessions.push(...r.sessions.map((s) => ({ s, host: m.id })));
+      count += r.sessionCount;
+      if (r.today > today) today = r.today;
+    }
+    const most = (x, y) => newTokens(y.t) - newTokens(x.t);
+    sessions.sort((x, y) => newTokens(y.s.tokens) - newTokens(x.s.tokens));
+    const listed = sessions.length;
+    if (!TK.all) sessions = sessions.slice(0, TK_TOP);
+    const whole = newTokens(sum);
+
+    const notes = [];
+    const counting = have.filter((x) => x.g.r.counting).map((x) => x.m.name);
+    if (counting.length) notes.push(`Still counting older sessions on ${counting.join(', ')}: the numbers grow.`);
+    const missing = got.filter((x) => x.g.error && !x.g.r);
+    const old = missing.filter((x) => x.g.old).map((x) => x.m.name);
+    if (old.length) notes.push(`Not included: ${old.join(', ')}. Update fleet there to count them.`);
+    const failed = missing.filter((x) => !x.g.old).map((x) => `${x.m.name} (${x.g.error})`);
+    if (failed.length) notes.push(`Could not ask ${failed.join(', ')}.`);
+    const waiting = got.some((x) => !x.g.r && !x.g.error);
+
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Period' }, TK_PERIODS.map(([d, text]) => h('button', {
+      type: 'button', 'aria-pressed': String(TK.days === d), 'data-focus': 'period-' + d,
+      onclick: () => {
+        TK.days = d;
+        TK.all = false;
+        save('fleet.tokenDays', d);
+        showTokens();
+      },
+    }, text)));
+
+    const noted = notes.map((n) => h('p', 'tk-note', n));
+    let body;
+    if (!have.length && waiting) body = h('p', 'prv-none', 'Loading…');
+    else if (!whole) body = [have.length ? h('p', 'prv-none', TK.days === 1 ? 'No session used any today.' : 'No session used any in this time.') : null, noted];
+    else {
+      body = [
+        h('section', { class: 'tk-sum', 'aria-label': 'In all' },
+          h('div', 'tk-hero', h('strong', null, fmtTokens(whole)), h('span', null, 'new tokens in ', plural(count, 'session'))),
+          tokenSplit(sum)),
+        noted,
+        TK.days === 1 ? null : tokenChart(tokenBars(byDay, today, TK.days)),
+        h('div', 'tk-cols',
+          tokenShares('Models', [...byModel.values()].sort(most), whole),
+          parts.length > 1 ? tokenShares('Machines', parts.sort(most), whole) : null),
+        h('h2', 'sec-title', 'Sessions', h('span', 'muted', String(count))),
+        h('ul', 'list-card prv-list', sessions.map(tokenRow)),
+        listed > TK_TOP ? h('button', { type: 'button', class: 'link-btn tk-more', 'data-focus': 'more', onclick: () => {
+          TK.all = !TK.all;
+          renderTokens();
+        } }, TK.all ? `Show the first ${TK_TOP}` : listed < count ? `Show the first ${listed}` : `Show all ${listed}`) : null,
+      ];
+    }
+
+    fill(main, h('div', 'view',
+      lead ? h('div', 'topbar', lead, h('h1', null, 'Tokens')) : null,
+      h('div', 'page', h('div', 'page-in tk',
+        h('div', 'page-h',
+          h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Tokens'),
+            h('p', 'page-sub', 'What the sessions used, as their agents recorded it')),
+          h('div', 'page-acts', seg)),
+        body))));
+    const p2 = main.querySelector('.page');
+    if (p2) p2.scrollTop = top;
+    if (focused) main.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+  }
+
   // ---------------------------------------------------------------- devices
   //
   // The fleet's machines (how each is doing, its agent CLIs and their plan
@@ -10463,7 +10763,9 @@
         h('div', 'page-h',
           h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Devices'),
             h('p', 'page-sub', `${up} of ${plural(ms.length, 'machine')} online` + (devs.length ? ` · ${devs.filter((d) => d.connected).length} of ${plural(devs.length, 'paired app')} online` : ''))),
-          admin ? h('button', { type: 'button', class: 'btn', onclick: openJoin }, icon('plus'), 'Add a machine') : null),
+          admin ? h('div', 'page-acts',
+            h('a', { class: 'btn', href: '#/tokens' }, icon('chart'), 'Tokens'),
+            h('button', { type: 'button', class: 'btn', onclick: openJoin }, icon('plus'), 'Add a machine')) : null),
         netmapSec(ms, devs),
         ms.map(machineCard),
         h('h2', 'sec-title', 'Paired apps', devs.length ? h('span', 'muted', String(devs.length)) : null),
@@ -12139,6 +12441,7 @@
     scheduleWorkflows(0);
     if (Date.now() - usageAt >= USAGE_POLL_MS) scheduleUsage(0);
     if (U.view === 'teams') loadTeams();
+    if (U.view === 'tokens') loadTokens();
   });
 
   // ----------------------------------------------------------- renders
@@ -12165,6 +12468,7 @@
     peers: () => {
       renderSideFoot();
       if (U.view === 'devices') renderDevices();
+      else if (U.view === 'tokens') loadTokens();
       else if (U.view === 'new' || (U.view === 'home' && !small())) renderLaunch();
     },
     labels: () => {
@@ -13273,6 +13577,7 @@
       { icon: 'pr', label: 'Pull requests', words: 'prs merge github', run: () => go('#/prs') },
       { icon: 'checklist', label: 'Board', words: 'tasks projects threads assign', run: () => go('#/board') },
       { icon: 'shield', label: 'Permissions', words: 'allow deny requests', run: () => go('#/permissions') },
+      { icon: 'chart', label: 'Tokens', words: 'usage used cost models sessions overview', run: () => go('#/tokens') },
       { icon: 'server', label: 'Devices', words: 'machines folders roots network map hosts', run: () => go('#/devices') },
       { icon: 'users', label: 'Teams', words: 'skills share', run: () => go('#/teams') },
       { icon: 'settings', label: 'Settings', words: 'theme notifications shortcuts sign out', run: openSettings },

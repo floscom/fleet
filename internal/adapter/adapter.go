@@ -27,6 +27,7 @@
 //   - images in the chat: implement TranscriptImager.
 //   - how much of the account's plan limits is used: implement Usager.
 //   - which account the CLI is logged in with: implement Accounter.
+//   - the tokens sessions use: implement TokenCounter.
 //   - resuming sessions stopped by a usage limit once it resets: implement
 //     Limiter.
 //   - skills shared across the fleet: implement SkillDirer.
@@ -298,6 +299,67 @@ type UsageLimit struct {
 	// ResetsAt is when the window starts over; zero if unknown.
 	ResetsAt time.Time
 }
+
+// TokenCounter is implemented by Transcripters whose CLI records the
+// tokens its sessions use: the dashboard shows them per session, model and
+// day.
+type TokenCounter interface {
+	// TokenFiles lists the files that record the tokens of the session
+	// whose transcript is at path: path itself, then the transcripts of its
+	// subagents. It is called again and again while the session goes on.
+	TokenFiles(path string) []string
+	// TokenLine returns the tokens one line of such a file records, ok=false
+	// if it records none. It is given every line of a file, in order; s,
+	// zero at the start, is its own to keep what later lines need.
+	TokenLine(line []byte, s *TokenScan) (u TokenUse, ok bool)
+}
+
+// TokenScan is what a TokenCounter keeps while it reads a file.
+type TokenScan struct {
+	// Model is the model named last, for CLIs that name it on lines of
+	// their own.
+	Model string
+	// Total is the running total recorded last, for CLIs that keep one.
+	Total int64
+}
+
+// TokenUse is what one reply of a model used.
+type TokenUse struct {
+	// ID names the reply. A session counts an ID once, however many lines
+	// and files repeat it; "" always counts.
+	ID string
+	// Model is the CLI's name for the model, e.g. "claude-opus-5-5"; ""
+	// if unknown.
+	Model string
+	// TimeMs is when it was, ms since the epoch; 0 if unknown.
+	TimeMs int64
+	Tokens
+}
+
+// Tokens counts tokens. No token is in two of the fields.
+type Tokens struct {
+	// Input went to the model without coming from or going to its prompt
+	// cache.
+	Input int64 `json:"input"`
+	// CacheWrite went to the model and into its prompt cache.
+	CacheWrite int64 `json:"cacheWrite"`
+	// CacheRead came from the prompt cache: the conversation so far, read
+	// again with every reply.
+	CacheRead int64 `json:"cacheRead"`
+	// Output is what the model wrote, its thinking included.
+	Output int64 `json:"output"`
+}
+
+// Add adds o to t.
+func (t *Tokens) Add(o Tokens) {
+	t.Input += o.Input
+	t.CacheWrite += o.CacheWrite
+	t.CacheRead += o.CacheRead
+	t.Output += o.Output
+}
+
+// New is every token but those read from the cache.
+func (t Tokens) New() int64 { return t.Input + t.CacheWrite + t.Output }
 
 // Limiter is implemented by Transcripters whose CLI ends a turn when the
 // account runs out of its plan's usage limits, and goes on with a new

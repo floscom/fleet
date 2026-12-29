@@ -806,6 +806,16 @@ from the link; the same key unlocks every machine in the fleet, no
   limits are used (polled from the provider at most every 45s), plus OS,
   CPU, memory, swap, disk and load, with a meter that turns amber/red near
   capacity.
+- **See the tokens used** — *Tokens* (in the sidebar; on a phone the button
+  on Devices) adds up what the sessions of every machine used today, in 7
+  or 30 days or ever: by day, model and machine, and per session. The
+  numbers come from what Claude Code, Codex and Gemini CLI record in their
+  transcripts, subagents included; shells have none. *New tokens* are
+  input, cache writes and output; what a reply reads again from the prompt
+  cache is many times more and stands beside them. The first start after
+  an update reads the transcripts of all listed sessions, a few minutes in
+  the background. The counts are kept in `~/.fleet/tokens.json`, also for
+  sessions you delete.
 - **Work with the board** — the fleet's [tasks and threads](#the-board) as
   lists: what needs an answer, what is worked on, ready or waiting, for all
   of it or one project and one machine. Open one to answer, comment, assign
@@ -1014,6 +1024,9 @@ Once a session is open:
   bar with the fullest window (*5h*, *week*, or the model's own weekly
   limit). Click it for every window with its reset time; limits that
   count other models are listed apart. Amber from 70 %, red from 90 %.
+- **Tokens** — the count in the header (in the **…** menu on a phone) is
+  what the session used so far, its subagents included; click it for input,
+  cache and output.
 - **Secrets** — the key button beside the paperclip shares a secret (an
   API key, a password, a credentials file via *From a file*) with the
   next message or the start, as a chip like an attachment. See
