@@ -254,6 +254,24 @@ func TestHostProxy(t *testing.T) {
 	if code := api(t, a, "GET", "/api/hosts/b-id/fs?path="+url.QueryEscape(dir), tok, "", &listing); code != 200 || listing.Path == "" {
 		t.Fatalf("b fs: %d %+v", code, listing)
 	}
+	// A relayed list has an ETag too: the page asks b for it again and again.
+	list := func(tag string) *http.Response {
+		req, _ := http.NewRequest("GET", a.URL+"/api/hosts/b-id/agents", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	first := list("")
+	if tag := first.Header.Get("ETag"); first.StatusCode != 200 || tag == "" || list(tag).StatusCode != http.StatusNotModified {
+		t.Fatalf("b agents: %d, ETag %q, want 304 for it", first.StatusCode, tag)
+	}
 	var added struct{ Root Root }
 	if code := api(t, a, "POST", "/api/hosts/b-id/roots", tok, `{"path":"/srv/api","name":"api"}`, &added); code != 201 || added.Root.Name != "api" {
 		t.Fatalf("b add: %d %+v", code, added)

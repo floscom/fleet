@@ -35,7 +35,7 @@
     roots: [],
     workDir: '', // this machine's work folder: where pickers open and new folders go ('' = not known)
     agents: new Map(), // id -> agent
-    remote: new Map(), // server id of another fleet -> {agents: Map(id -> agent), fails}
+    remote: new Map(), // server id of another fleet -> {agents: Map(id -> agent), fails, tag}: tag is the list's ETag, none once an agent was put in here
     workflows: new Map(), // agentKey -> workflow runs going on (see pollWorkflows)
     usage: new Map(), // server id -> agent CLIs and their plan usage (see pollUsage)
     host: new Map(), // server id -> how its machine is doing (see pollUsage)
@@ -356,6 +356,7 @@
     if (host) {
       const rem = S.remote.get(host) || { agents: new Map(), fails: 0 };
       rem.agents.set(a.id, a);
+      rem.tag = ''; // no longer the list the daemon sent
       S.remote.set(host, rem);
     } else S.agents.set(a.id, a);
     invalidate('agents');
@@ -840,12 +841,16 @@
     if (U.view === 'new' || U.view === 'home') renderLaunch();
   }
 
-  // checkHosts asks every other fleet whether it holds this fleet's key.
+  // checkHosts asks every other fleet whether it holds this fleet's key,
+  // unless it is being asked already.
+  const hostChecks = new Set();
+
   function checkHosts() {
     for (const x of pickerHosts()) {
-      if (!x.id || hostStates.get(x.id) === 'joined') continue;
+      if (!x.id || hostStates.get(x.id) === 'joined' || hostChecks.has(x.id)) continue;
       if (!hostStates.has(x.id)) hostStates.set(x.id, 'checking');
-      checkHost(x.id);
+      hostChecks.add(x.id);
+      checkHost(x.id).finally(() => hostChecks.delete(x.id));
     }
   }
 
@@ -853,7 +858,7 @@
     let state;
     let speaks = false;
     try {
-      const r = await api('GET', `/api/hosts/${encodeURIComponent(id)}/session`);
+      const r = await background(id, `/api/hosts/${encodeURIComponent(id)}/session`);
       state = r && r.admin ? 'joined' : 'not_joined';
       speaks = !!(r && r.speech);
     } catch (e) {
@@ -9191,8 +9196,29 @@
     }
     if (!launch.want && !launchPlace()) launch.path = launchRecent(1)[0] || '';
     if (launch.look && !placeOf(launch.look)) launch.look = '';
-    for (const r of launchRoots()) listDir(r.path);
+    listRoots();
     renderLaunch();
+  }
+
+  // listRoots lists every root for the search, two at a time: a browser
+  // opens six connections to the daemon at most, and with dozens of roots
+  // all else on the page would wait for them.
+  const LIST_AT_ONCE = 2;
+  let listing = null; // the listRoots under way: {gen, todo}
+
+  function listRoots() {
+    const todo = launchRoots().map((r) => r.path);
+    if (listing && listing.gen === launch.gen) {
+      listing.todo = todo;
+      return;
+    }
+    const run = listing = { gen: launch.gen, todo };
+    const work = async () => {
+      while (run.todo.length && run.gen === launch.gen) await listDir(run.todo.shift());
+    };
+    Promise.all(Array.from({ length: LIST_AT_ONCE }, work)).then(() => {
+      if (listing === run) listing = null;
+    });
   }
 
   // listDir lists the subfolders of a folder into launch.dirs, once per
@@ -9203,7 +9229,7 @@
     const d = { path, entries: null, truncated: false, error: '' };
     launch.dirs.set(path, d);
     try {
-      const dir = await api('GET', launchAPI('fs?' + new URLSearchParams({ path })));
+      const dir = await background(launch.host, launchAPI('fs?' + new URLSearchParams({ path })));
       d.entries = dir.entries || [];
       d.truncated = !!dir.truncated;
       if (dir.home && gen === launch.gen) launch.home = dir.home;
@@ -10206,6 +10232,7 @@
       if (host) {
         const rem = S.remote.get(host) || { agents: new Map(), fails: 0 };
         rem.agents.set(r.agent.id, r.agent);
+        rem.tag = '';
         S.remote.set(host, rem);
         invalidate('agents');
       }
@@ -12284,8 +12311,8 @@
   const REMOTE_POLL_MS = 4000;
   const REMOTE_RETRY_ROUNDS = 5; // not joined or unreachable: ask every 5th round
   const REMOTE_MAX_FAILS = 3; // rounds a failing fleet keeps its agents listed
+  const remoteBusy = new Set(); // machines that have not answered yet
   let remoteTimer = 0;
-  let remoteBusy = false;
   let remoteRound = 0;
 
   function scheduleRemote(delay) {
@@ -12293,44 +12320,53 @@
     if (admin && !PANE) remoteTimer = setTimeout(pollRemote, delay);
   }
 
-  async function pollRemote() {
-    if (!admin || remoteBusy) return;
-    if (document.hidden) {
-      scheduleRemote(REMOTE_POLL_MS);
-      return;
-    }
-    remoteBusy = true;
+  // pollRemote asks every machine on its own: one that takes seconds to
+  // answer holds up neither the others' news nor their next round.
+  function pollRemote() {
+    if (!admin) return;
+    scheduleRemote(REMOTE_POLL_MS);
+    if (document.hidden) return;
     const round = remoteRound++;
     const hosts = pickerHosts().filter((x) => x.id);
-    let changed = false;
+    let gone = false;
     for (const id of [...S.remote.keys()]) {
-      if (!hosts.some((x) => x.id === id)) changed = S.remote.delete(id) || changed;
+      if (!hosts.some((x) => x.id === id)) gone = S.remote.delete(id) || gone;
     }
-    await Promise.all(hosts.map(async ({ id }) => {
+    if (gone) invalidate('agents');
+    for (const { id } of hosts) {
       const st = hostStates.get(id);
-      if ((st === 'not_joined' || st === 'unreachable') && round % REMOTE_RETRY_ROUNDS) return;
-      try {
-        const r = await api('GET', `/api/hosts/${encodeURIComponent(id)}/agents`);
-        setHostState(id, 'joined');
-        changed = applyRemote(id, (r && r.agents) || []) || changed;
-      } catch (e) {
-        if (e.notJoined) setHostState(id, 'not_joined');
-        else if (e.status === 502 || e.status === 404) setHostState(id, 'unreachable');
-        const r = S.remote.get(id);
-        if (r && ++r.fails >= REMOTE_MAX_FAILS) changed = S.remote.delete(id) || changed;
-      }
-    }));
-    remoteBusy = false;
+      if ((st === 'not_joined' || st === 'unreachable') && round % REMOTE_RETRY_ROUNDS) continue;
+      if (!remoteBusy.has(id)) askRemote(id);
+    }
+  }
+
+  async function askRemote(id) {
+    remoteBusy.add(id);
+    const seen = { tag: (S.remote.get(id) || {}).tag };
+    let changed = false;
+    try {
+      const r = await background(id, `/api/hosts/${encodeURIComponent(id)}/agents`, seen);
+      if (!admin) return;
+      setHostState(id, 'joined');
+      if (r !== UNCHANGED) changed = applyRemote(id, (r && r.agents) || [], seen.tag);
+      else if (S.remote.has(id)) S.remote.get(id).fails = 0;
+    } catch (e) {
+      if (e.notJoined) setHostState(id, 'not_joined');
+      else if (e.status === 502 || e.status === 404) setHostState(id, 'unreachable');
+      const r = S.remote.get(id);
+      if (r && ++r.fails >= REMOTE_MAX_FAILS) changed = S.remote.delete(id);
+    } finally {
+      remoteBusy.delete(id);
+    }
     if (changed) invalidate('agents');
-    scheduleRemote(REMOTE_POLL_MS);
   }
 
   // applyRemote stores the agent list of fleet host and reports whether it
-  // changed.
-  function applyRemote(host, list) {
+  // changed. tag is the list's ETag, for the next poll.
+  function applyRemote(host, list, tag) {
     const prev = S.remote.get(host);
     const next = new Map(list.map((a) => [a.id, a]));
-    S.remote.set(host, { agents: next, fails: 0 });
+    S.remote.set(host, { agents: next, fails: 0, tag });
     let changed = !prev || prev.agents.size !== next.size;
     for (const a of next.values()) {
       const old = prev && prev.agents.get(a.id);
@@ -12343,53 +12379,64 @@
   }
 
   const WF_POLL_MS = 3000;
+  const wfBusy = new Set(); // machines that have not answered yet
   let wfTimer = 0;
-  let wfBusy = false;
 
   function scheduleWorkflows(delay) {
     clearTimeout(wfTimer);
     if (admin && !PANE) wfTimer = setTimeout(pollWorkflows, delay);
   }
 
-  // pollWorkflows asks this fleet and every joined one for the runs going
-  // on. The list keeps what it needs to draw them.
-  async function pollWorkflows() {
-    if (!admin || wfBusy) return;
-    if (document.hidden) {
-      scheduleWorkflows(WF_POLL_MS);
-      return;
-    }
-    wfBusy = true;
-    const next = new Map();
-    const keep = (host) => {
-      for (const [k, v] of S.workflows) if (host ? k.startsWith(host + '/') : !k.includes('/')) next.set(k, v);
-    };
-    const hosts = ['', ...pickerHosts().filter((x) => x.id && hostStates.get(x.id) === 'joined').map((x) => x.id)];
-    await Promise.all(hosts.map(async (host) => {
-      let r;
-      try {
-        r = await api('GET', host ? `/api/hosts/${encodeURIComponent(host)}/workflows` : '/api/workflows');
-      } catch (e) {
-        if (e.status !== 404) keep(host); // 404: a fleet without workflows
-        return;
-      }
-      for (const { agent, run } of (r && r.workflows) || []) {
-        const k = agentKey(host, agent);
-        if (!next.has(k)) next.set(k, []);
-        next.get(k).push({
-          id: run.id, name: run.name, status: run.status, phase: run.phase,
-          phases: run.phases.map((p) => p.title), counts: run.counts,
-          bars: run.agents.map((a) => a.status), startedMs: run.startedMs, endedMs: run.endedMs,
-        });
-      }
-    }));
-    wfBusy = false;
+  // pollWorkflows asks this fleet and every joined one, each on its own,
+  // for the runs going on.
+  function pollWorkflows() {
     if (!admin) return;
-    if (!same([...S.workflows], [...next])) {
-      S.workflows = next;
-      invalidate('agents');
-    }
     scheduleWorkflows(WF_POLL_MS);
+    if (document.hidden) return;
+    const hosts = ['', ...pickerHosts().filter((x) => x.id && hostStates.get(x.id) === 'joined').map((x) => x.id)];
+    for (const host of new Set([...S.workflows.keys()].map((k) => splitKey(k).host))) {
+      if (!hosts.includes(host)) takeWorkflows(host, new Map());
+    }
+    for (const host of hosts) if (!wfBusy.has(host)) askWorkflows(host);
+  }
+
+  async function askWorkflows(host) {
+    wfBusy.add(host);
+    let r = null;
+    try {
+      r = await background(host, host ? `/api/hosts/${encodeURIComponent(host)}/workflows` : '/api/workflows');
+    } catch (e) {
+      if (e.status !== 404) return; // 404: a fleet without workflows
+    } finally {
+      wfBusy.delete(host);
+    }
+    if (!admin) return;
+    const next = new Map();
+    for (const { agent, run } of (r && r.workflows) || []) {
+      const k = agentKey(host, agent);
+      if (!next.has(k)) next.set(k, []);
+      next.get(k).push({
+        id: run.id, name: run.name, status: run.status, phase: run.phase,
+        phases: run.phases.map((p) => p.title), counts: run.counts,
+        bars: run.agents.map((a) => a.status), startedMs: run.startedMs, endedMs: run.endedMs,
+      });
+    }
+    takeWorkflows(host, next);
+  }
+
+  // takeWorkflows makes next (agent key -> its runs) the runs of host. The
+  // list keeps what it needs to draw them.
+  function takeWorkflows(host, next) {
+    let changed = false;
+    for (const k of [...S.workflows.keys()]) {
+      if (splitKey(k).host === host && !next.has(k)) changed = S.workflows.delete(k);
+    }
+    for (const [k, runs] of next) {
+      if (same(S.workflows.get(k), runs)) continue;
+      S.workflows.set(k, runs);
+      changed = true;
+    }
+    if (changed) invalidate('agents');
   }
 
   const USAGE_POLL_MS = 60000;
@@ -12411,17 +12458,17 @@
     if (self && !ids.includes(self)) ids.push(self);
     for (const m of [S.usage, S.host, S.update]) for (const id of [...m.keys()]) if (!ids.includes(id)) m.delete(id);
     await Promise.all(ids.map((id) => {
-      const base = id === self ? '/api/' : `/api/hosts/${encodeURIComponent(id)}/`;
+      const ask = (what) => (id === self ? background('', '/api/' + what) : background(id, `/api/hosts/${encodeURIComponent(id)}/${what}`));
       // Not joined: nothing to show. Unreachable: keep the last answer.
       return Promise.all([
-        api('GET', base + 'usage').then((r) => S.usage.set(id, (r && r.agents) || []), (e) => {
+        ask('usage').then((r) => S.usage.set(id, (r && r.agents) || []), (e) => {
           if (e.notJoined || !S.usage.has(id)) S.usage.set(id, null);
         }),
-        api('GET', base + 'host').then((r) => S.host.set(id, (r && r.host) || null), (e) => {
+        ask('host').then((r) => S.host.set(id, (r && r.host) || null), (e) => {
           if (e.notJoined || e.status === 404 || !S.host.has(id)) S.host.set(id, null);
         }),
         // A daemon older than updates answers 404: no Updates row.
-        api('GET', base + 'update').then((r) => S.update.set(id, (r && r.update) || null), (e) => {
+        ask('update').then((r) => S.update.set(id, (r && r.update) || null), (e) => {
           if (e.notJoined || e.status === 404 || !S.update.has(id)) S.update.set(id, null);
         }),
       ]);
@@ -12781,11 +12828,16 @@
 
   // api calls the admin API and returns the decoded JSON reply (null for
   // 204). Failures throw an APIError carrying the server's message. A Blob
-  // body goes as it is, any other as JSON.
-  async function api(method, path, body) {
+  // body goes as it is, any other as JSON. With seen, the {tag} of an
+  // earlier reply, it returns UNCHANGED if the reply is still that one, and
+  // else leaves the new reply's tag in it.
+  const UNCHANGED = Symbol('unchanged');
+
+  async function api(method, path, body, seen) {
     const headers = {};
     const token = getToken();
     if (token) headers.Authorization = 'Bearer ' + token;
+    if (seen && seen.tag) headers['If-None-Match'] = seen.tag;
     const init = { method, headers, cache: 'no-store', credentials: 'omit' };
     if (body instanceof Blob) {
       headers['Content-Type'] = body.type || 'application/octet-stream';
@@ -12800,6 +12852,8 @@
     } catch {
       throw new APIError(0, 'cannot reach the daemon');
     }
+    if (res.status === 304) return UNCHANGED;
+    if (seen) seen.tag = res.headers.get('ETag') || '';
     let data = null;
     if (res.status !== 204) {
       try {
@@ -12811,6 +12865,43 @@
     if (res.status === 401) lostAdmin();
     if (!res.ok) throw new APIError(res.status, (data && data.error) || `request failed (${res.status})`, data && data.notJoined);
     return data;
+  }
+
+  // background is api for a GET the page makes on its own, to machine host
+  // ('' for this one). Over plain HTTP a browser opens six connections to
+  // the daemon at most, and an open conversation holds one for its news:
+  // with a few machines, some of them slow, polls would take the rest and a
+  // click wait seconds for its turn. So only BG_MAX run at once, BG_EACH of
+  // them per machine, the others in the order they came. HTTPS (tailscale
+  // serve) speaks HTTP/2, which shares one connection.
+  const BG_MAX = location.protocol === 'https:' ? 16 : 3;
+  const BG_EACH = location.protocol === 'https:' ? 4 : 1;
+  const bg = { todo: [], n: 0, busy: new Map() }; // busy: machine -> its requests under way
+
+  function background(host, path, seen) {
+    return new Promise((resolve) => {
+      bg.todo.push({ host, path, seen, resolve });
+      nextBackground();
+    });
+  }
+
+  function nextBackground() {
+    while (bg.n < BG_MAX) {
+      const i = bg.todo.findIndex((x) => (bg.busy.get(x.host) || 0) < BG_EACH);
+      if (i < 0) return;
+      const [x] = bg.todo.splice(i, 1);
+      const count = (d) => {
+        bg.n += d;
+        bg.busy.set(x.host, (bg.busy.get(x.host) || 0) + d);
+      };
+      count(1);
+      const reply = api('GET', x.path, undefined, x.seen);
+      x.resolve(reply);
+      reply.catch(() => {}).then(() => {
+        count(-1);
+        nextBackground();
+      });
+    }
   }
 
   // apiUpload is api for a body that takes a while to go up (images in it),

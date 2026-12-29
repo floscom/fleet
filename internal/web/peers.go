@@ -398,6 +398,8 @@ func (s *Server) apiHost(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.opts.Log.Debug("web ui: peer request failed", "peer", name, "err", err)
 		writeError(w, http.StatusBadGateway, "cannot reach "+name)
+	case r.Method == http.MethodGet && status == http.StatusOK:
+		replyJSON(w, r, reply)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)

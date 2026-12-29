@@ -17,8 +17,10 @@ package web
 // it for the token at POST /api/unlock.
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -678,6 +680,44 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// gzipFrom is the size from which a JSON reply is worth gzipping.
+const gzipFrom = 1 << 10
+
+// replyJSON writes body, the JSON reply to a GET the page repeats: with an
+// ETag, 304 to a caller that has it already, and gzipped to one that takes
+// it. The page asks every machine for its sessions every few seconds, and
+// those lists are long and mostly the same as before.
+func replyJSON(w http.ResponseWriter, r *http.Request, body []byte) {
+	sum := sha256.Sum256(body)
+	tag := `W/"` + hex.EncodeToString(sum[:8]) + `"` // weak: the same for both encodings
+	h := w.Header()
+	h.Set("ETag", tag)
+	h.Add("Vary", "Accept-Encoding")
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", "application/json")
+	if len(body) < gzipFrom || !acceptsGzip(r) {
+		_, _ = w.Write(body)
+		return
+	}
+	h.Set("Content-Encoding", "gzip")
+	zw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	_, _ = zw.Write(body)
+	_ = zw.Close()
+}
+
+// replyValue is replyJSON for a value.
+func replyValue(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encoding the reply failed")
+		return
+	}
+	replyJSON(w, r, body)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

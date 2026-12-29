@@ -164,7 +164,7 @@ func (s *Server) apiAgents(w http.ResponseWriter, r *http.Request) {
 	for _, a := range list {
 		out = append(out, agentOf(a))
 	}
-	writeJSON(w, http.StatusOK, map[string][]Agent{"agents": out})
+	replyValue(w, r, map[string][]Agent{"agents": out})
 }
 
 func (s *Server) apiRunAgent(w http.ResponseWriter, r *http.Request) {
@@ -650,7 +650,7 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, find func() (
 		}
 		news := len(reply.Entries) > 0 || reply.Reset || reply.More || reply.Agent.UpdatedAtMs != seen || q.Has("asks") && asksNews(q.Get("asks"), reply.Asks)
 		if !wait || news || !time.Now().Before(deadline) {
-			writeJSON(w, http.StatusOK, reply)
+			replyValue(w, r, reply)
 			return
 		}
 		select {

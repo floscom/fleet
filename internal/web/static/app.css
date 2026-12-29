@@ -199,7 +199,9 @@ svg.logo-shell { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-lin
 @keyframes drop { from { opacity: 0; transform: translateY(-8px) scale(0.985); } }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
+/* In an inline parent too: an inline box takes no size and is no circle. */
 .spin {
+  display: inline-block;
   width: 11px; height: 11px; flex: none;
   border-radius: 50%;
   border: 1.75px solid currentColor;
