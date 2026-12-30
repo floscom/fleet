@@ -181,8 +181,15 @@ func (s *Server) apiRunAgent(w http.ResponseWriter, r *http.Request) {
 		Effort    string   `json:"effort"`    // "" for the CLI's default
 		Images    [][]byte `json:"images"`    // attached to the prompt
 		Secrets   []secret `json:"secrets"`   // shared with it (see apiSecrets)
+		// Request names this start, so that asking again after a lost reply
+		// does not start another agent (see starts); "" for none.
+		Request string `json:"request"`
 	}
 	if !decodeMax(w, r, &req, maxInputBody) {
+		return
+	}
+	if req.Request != "" && !validStartID(req.Request) {
+		writeError(w, http.StatusBadRequest, "invalid request id")
 		return
 	}
 	if len(req.Images) > maxImages {
@@ -209,15 +216,24 @@ func (s *Server) apiRunAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "adapter and root are required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), runTimeout)
-	defer cancel()
-	a, err := s.opts.Source.RunAgent(ctx, &fleetv1.RunAgentRequest{
+	run := &fleetv1.RunAgentRequest{
 		Adapter: req.Adapter, Root: req.Root, Path: strings.Trim(req.Path, "/"),
 		Name: strings.TrimSpace(req.Name), Branch: strings.TrimSpace(req.Branch),
 		Prompt: req.Prompt, Isolation: iso, Sandbox: sb,
 		Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 		Images: req.Images, Secrets: secretsOf(req.Secrets),
-	})
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), runTimeout)
+	defer cancel()
+	var a *fleetv1.Agent
+	var err error
+	if req.Request == "" {
+		a, err = s.opts.Source.RunAgent(ctx, run)
+	} else {
+		a, err = s.starts.once(ctx, req.Request, func(ctx context.Context) (*fleetv1.Agent, error) {
+			return s.opts.Source.RunAgent(ctx, run)
+		})
+	}
 	if err != nil {
 		s.writeSourceError(w, err)
 		return

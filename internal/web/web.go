@@ -277,6 +277,8 @@ type Server struct {
 	groups *groupStore
 	// relay holds requests to the board until its keeper polls (board.go).
 	relay boardRelay
+	// starts are the agents the page started lately (once.go).
+	starts starts
 }
 
 // Ports are the dashboard ports to look for on the tailnet

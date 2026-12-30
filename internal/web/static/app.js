@@ -841,13 +841,15 @@
     if (U.view === 'new' || U.view === 'home') renderLaunch();
   }
 
-  // checkHosts asks every other fleet whether it holds this fleet's key,
-  // unless it is being asked already.
+  // checkHosts asks every other fleet whether it holds this fleet's key and
+  // what it can do, unless that is known or it is being asked already.
   const hostChecks = new Set();
+  // The machines that know a start asked for again (see startAgent).
+  const startsOnce = new Set();
 
   function checkHosts() {
     for (const x of pickerHosts()) {
-      if (!x.id || hostStates.get(x.id) === 'joined' || hostChecks.has(x.id)) continue;
+      if (!x.id || hostStates.get(x.id) === 'joined' && startsOnce.has(x.id) || hostChecks.has(x.id)) continue;
       if (!hostStates.has(x.id)) hostStates.set(x.id, 'checking');
       hostChecks.add(x.id);
       checkHost(x.id).finally(() => hostChecks.delete(x.id));
@@ -861,6 +863,8 @@
       const r = await background(id, `/api/hosts/${encodeURIComponent(id)}/session`);
       state = r && r.admin ? 'joined' : 'not_joined';
       speaks = !!(r && r.speech);
+      if (r && r.startOnce) startsOnce.add(id);
+      else startsOnce.delete(id);
     } catch (e) {
       state = e.notJoined ? 'not_joined' : 'unreachable';
     }
@@ -9067,6 +9071,8 @@
     repoSearch: null, // a GitHub search: {q, loading, list, error}
     cloning: false, // a repository is being cloned
     error: '',
+    asking: null, // {id, what}: the last start asked for, until its answer came
+    again: false, // its answer got lost: it is being asked for again
     then: '', // what to show once started, if a shortcut says so
     iso: '', // checkout: '' auto, worktree, pinned (kept, see LAUNCH_OPTS)
     sandbox: '', // '' the server's default, docker, none (kept)
@@ -9412,6 +9418,7 @@
     let warn = true;
     if (notJoined) say = `${hostName(launch.host)} does not have this fleet’s key yet: see Devices to add it.`;
     else if (launch.error) say = launch.error;
+    else if (launch.again) say = 'No answer yet, asking again…';
     else if (problem) say = problem;
     else if (launch.adapters && !launchRoots().length) say = `No folders on ${hostName(launch.host)} yet: make one from the folder button.`;
     else if (launch.adapters && !allowed.some((a) => a.available)) say = allowed.length ? 'No agent CLI here is installed.' : 'No agent CLI is allowed in this folder.';
@@ -10204,8 +10211,9 @@
     renderLaunch();
     const pick = launchPick();
     const images = launch.images.map((im) => im.data);
+    let agent;
     try {
-      const body = {
+      agent = await startAgent(host, launchAPI('agents'), {
         model: (pick && pick.model && pick.model.id) || '',
         effort: (pick && pick.effort && pick.effort.id) || '',
         adapter,
@@ -10218,33 +10226,77 @@
         sandbox: launch.sandbox || '',
         images,
         secrets: launch.secrets.map(({ name, value }) => ({ name, value })),
-      };
-      let r;
-      if (images.length) {
-        N.prog.set(0, images.length);
-        r = await apiUpload('POST', launchAPI('agents'), body, (frac) => N.prog.set(frac, images.length));
-        N.prog.set(null);
-      } else r = await api('POST', launchAPI('agents'), body);
-      rememberRootProvider(host, place.root, adapter);
-      launch.busy = false;
-      closeLaunch();
-      toast(`Started ${r.agent.name}${host ? ' on ' + hostName(host) : ''}`);
-      if (host) {
-        const rem = S.remote.get(host) || { agents: new Map(), fails: 0 };
-        rem.agents.set(r.agent.id, r.agent);
-        rem.tag = '';
-        S.remote.set(host, rem);
-        invalidate('agents');
-      }
-      if (then !== 'stay') openChat(host, r.agent.id, r.agent, { screen: then === 'screen' });
-      else renderLaunch();
-      return;
+      });
     } catch (e) {
-      if (images.length) N.prog.set(null);
       launch.error = e.message;
+      launch.busy = false;
+      renderLaunch();
+      return;
     }
+    // It runs: nothing from here on may read as a start that failed.
+    rememberRootProvider(host, place.root, adapter);
     launch.busy = false;
-    renderLaunch();
+    closeLaunch();
+    toast(`Started ${agent.name}${host ? ' on ' + hostName(host) : ''}`);
+    if (host) {
+      const rem = S.remote.get(host) || { agents: new Map(), fails: 0 };
+      rem.agents.set(agent.id, agent);
+      rem.tag = '';
+      S.remote.set(host, rem);
+      invalidate('agents');
+    }
+    if (then !== 'stay') openChat(host, agent.id, agent, { screen: then === 'screen' });
+    else renderLaunch();
+  }
+
+  // startAgent asks machine host to start an agent and returns it. The
+  // answer can get lost with the agent started: a phone that changes
+  // networks or sleeps drops the connection. So each start has an id, and is
+  // asked for again with it: the daemon then answers with the agent it
+  // started already. The id stays for the next press of Start, unless
+  // something else is to be started by then. An older daemon knows no ids
+  // and would start another agent, so it is asked once.
+  const START_WAITS = [500, 1000, 2000, 4000, 6000]; // before asking again
+
+  async function startAgent(host, path, body) {
+    const what = JSON.stringify([host, body]);
+    if (!launch.asking || launch.asking.what !== what) {
+      launch.asking = { id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''), what };
+    }
+    const once = !host || startsOnce.has(host);
+    const n = body.images.length;
+    const req = { ...body, request: launch.asking.id };
+    try {
+      for (let i = 0; ; i++) {
+        let lost = '';
+        try {
+          if (n) N.prog.set(0, n);
+          const r = n ? await apiUpload('POST', path, req, (frac) => N.prog.set(frac, n)) : await api('POST', path, req);
+          if (r && r.agent) {
+            launch.asking = null;
+            return r.agent;
+          }
+          lost = 'the answer was cut off';
+        } catch (e) {
+          // 0: no answer; 502: none from host to the daemon in between.
+          if (e.status !== 0 && !(host && e.status === 502)) {
+            launch.asking = null;
+            throw e;
+          }
+          lost = e.message;
+        } finally {
+          if (n) N.prog.set(null);
+        }
+        if (!once || i >= START_WAITS.length) {
+          throw Error(`No answer (${lost}). The session may be running: ${once ? 'pressing Start again does not start it twice.' : 'look for it in the list before you start it again.'}`);
+        }
+        launch.again = true;
+        renderLaunch();
+        await new Promise((done) => setTimeout(done, START_WAITS[i]));
+      }
+    } finally {
+      launch.again = false;
+    }
   }
 
   // wireLaunch: anywhere in the new-session view, Ctrl/Cmd+Enter starts the

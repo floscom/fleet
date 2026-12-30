@@ -28,6 +28,7 @@ function dashboard(storage = new Map(), storageBlocked = false) {
     renderLaunch: () => {}, launchPick: () => null, launchAPI: () => '/api/agents',
     closeLaunch: () => {}, toast: () => {}, hostName: () => '', openChat: () => {}, invalidate: () => {},
     withVideos: (prompt) => prompt, takeAtRoot: () => {},
+    crypto, startsOnce: new Set(), setTimeout: (f) => setImmediate(f), N: { prog: { set: () => {} } },
     api: async () => ({ agent: { id: 'new', name: 'new' } }),
   });
   vm.runInContext(places + '\n' + providers + '\n' + start, context);
@@ -148,6 +149,88 @@ test('failed launches keep the previous successful preference', async () => {
   d.context.api = async () => { throw Error('start failed'); };
   await vm.runInContext('startSession({ preventDefault() {} })', d.context);
   assert.equal(dashboard(storage).pick(), 'codex');
+});
+
+const lost = (status = 0) => Object.assign(Error('cannot reach the daemon'), { status });
+const press = (d) => vm.runInContext('startSession({ preventDefault() {} })', d.context);
+
+// answers makes the daemon answer each request in turn: an error is thrown,
+// anything else returned; the last one stays. It returns the requests' ids.
+function answers(d, ...list) {
+  const ids = [];
+  d.context.api = async (method, path, body) => {
+    ids.push(body.request);
+    const a = list.length > 1 ? list.shift() : list[0];
+    if (a instanceof Error) throw a;
+    return a;
+  };
+  return ids;
+}
+
+test('a start whose answer got lost is asked for again with the same id', async () => {
+  const d = dashboard();
+  d.pick();
+  const ids = answers(d, lost(), null, { agent: { id: 'new', name: 'new' } });
+  const said = [];
+  d.context.toast = (s) => said.push(s);
+  await press(d);
+  assert.equal(ids.length, 3);
+  assert.match(ids[0], /^[0-9a-f]{32}$/);
+  assert.deepEqual(new Set(ids).size, 1);
+  assert.deepEqual(said, ['Started new']);
+  assert.equal(d.launch.error, '');
+  assert.equal(d.launch.busy, false);
+  assert.equal(d.launch.again, false);
+  await press(d); // the next start is another one
+  assert.notEqual(ids[3], ids[0]);
+});
+
+test('without any answer, Start keeps the id until something else is to be started', async () => {
+  const d = dashboard();
+  d.pick();
+  const ids = answers(d, lost());
+  await press(d);
+  assert.equal(ids.length, 6);
+  assert.match(d.launch.error, /may be running/);
+  assert.equal(d.launch.busy, false);
+  await press(d);
+  assert.equal(new Set(ids).size, 1);
+  d.launch.path = '/code/two';
+  await press(d);
+  assert.equal(new Set(ids).size, 2);
+});
+
+test('a refused start is not asked for again', async () => {
+  const d = dashboard();
+  d.pick();
+  const ids = answers(d, Object.assign(Error('unknown root'), { status: 404 }));
+  await press(d);
+  assert.equal(ids.length, 1);
+  assert.equal(d.launch.error, 'unknown root');
+  await press(d);
+  assert.notEqual(ids[1], ids[0]);
+});
+
+test('a machine that knows no start ids is asked once', async () => {
+  const d = dashboard();
+  d.launch.host = 'remote';
+  d.pick();
+  const ids = answers(d, lost(502));
+  await press(d);
+  assert.equal(ids.length, 1);
+  assert.match(d.launch.error, /look for it in the list/);
+  d.context.startsOnce.add('remote');
+  await press(d);
+  assert.equal(ids.length, 7);
+});
+
+test('an error after the start does not read as a failed one', async () => {
+  const d = dashboard();
+  d.pick();
+  d.context.openChat = () => { throw Error('boom'); };
+  await assert.rejects(press(d), /boom/);
+  assert.equal(d.launch.error, '');
+  assert.equal(d.launch.busy, false);
 });
 
 test('a folder starts in the most specific root around it, however it was found', async () => {

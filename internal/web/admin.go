@@ -373,7 +373,8 @@ func (s *Server) apiHandler() http.Handler {
 				return
 			}
 			// speech: this machine transcribes (POST /api/transcribe).
-			writeJSON(w, http.StatusOK, map[string]bool{"admin": token || peer, "speech": (token || peer) && s.opts.Speech.Endpoint != ""})
+			// startOnce: it knows a start asked for again (once.go).
+			writeJSON(w, http.StatusOK, map[string]bool{"admin": token || peer, "speech": (token || peer) && s.opts.Speech.Endpoint != "", "startOnce": true})
 		case token:
 			browser.ServeHTTP(w, r)
 		case peer:
