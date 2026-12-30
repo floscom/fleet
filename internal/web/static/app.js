@@ -548,6 +548,9 @@
     return c ? c.open + '/' + c.finished : '';
   };
   const coordTitle = (c) => 'Made tasks on the board that others do: ' + [c.open ? `${c.open} open` : '', c.finished ? `${c.finished} finished in the last day` : ''].filter(Boolean).join(', ');
+  // coordMark is that on the session's row, before its name: the number of
+  // open tasks alone.
+  const coordMark = (c) => h('span', { class: 'co-mark', title: coordTitle(c), role: 'img', 'aria-label': `Coordinator, ${plural(c.open, 'open task')}` }, icon('coordinator'), String(c.open));
   const coordKids = (c) => [icon('coordinator'), 'Coordinator ', h('span', 'co-n', c.open ? `${c.open} open` : 'all done')];
 
   // ---------------------------------------------------------------- theme
@@ -1000,6 +1003,16 @@
 
   const folderOf = (a) => a.path || a.cwd || '';
 
+  // modelName is the model a session runs at, short enough for a row:
+  // "claude-opus-5-5[1m]" and "Opus 5.5 (1M context)" are "Opus 5.5", the
+  // launch's "opus" is "Opus"; other CLIs' names stay as they are.
+  function modelName(model) {
+    const m = (model || '').replace(/\s*[[(].*$/, '');
+    const c = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(m);
+    const s = c ? `${c[1]} ${c[2]}${c[3] ? '.' + c[3] : ''}` : m;
+    return /^(opus|sonnet|haiku|fable)\b/.test(s) ? s[0].toUpperCase() + s.slice(1) : s;
+  }
+
   // searchText is what a search looks through of session a of host, in
   // lower case: its title, its names, and all there is (hay). It is made
   // once for each state of the session (a change brings a new object) and
@@ -1010,7 +1023,7 @@
     const had = TEXTS.get(a);
     if (had && had.server === S.server && had.peers === S.peers && had.labels === S.labels && had.groups === S.groups) return had;
     const folder = folderOf(a);
-    const hay = [a.title, a.name, a.id, folder, a.root, a.note, a.branch, a.git && a.git.branch, a.adapter, hostName(host), (groupOf(host, a) || {}).name,
+    const hay = [a.title, a.name, a.id, folder, a.root, a.note, a.branch, a.git && a.git.branch, a.adapter, a.model, modelName(a.model), hostName(host), (groupOf(host, a) || {}).name,
       a.task && [a.task.key, ...(a.task.keys || []), a.task.title], (a.pullRequests || []).map((p) => `#${p.number} ${p.title}`)];
     const t = {
       title: (a.title || a.name || a.id).toLowerCase(), name: (a.name || '').toLowerCase(), folder: baseName(folder).toLowerCase(),
@@ -1138,8 +1151,7 @@
   // groupSwatch is a group's color, a small square (state badges are round).
   const groupSwatch = (g) => h('span', { class: 'grp-sw', 'data-gc': g.color || null, 'aria-hidden': 'true' });
 
-  // groupTag names the group of a session on its row where the list is
-  // not grouped by folder groups.
+  // groupTag names the folder group of a root.
   const groupTag = (g) => h('span', { class: 'grp-tag', 'data-gc': g.color || null, title: 'Folder group ' + g.name }, h('span', null, g.name));
 
   const groupErr = (e) => (e.status === 404 ? 'this fleet cannot group folders yet: update it first' : e.message);
@@ -1541,6 +1553,9 @@
       else U.collapsed.delete(key);
       save('fleet.collapsed', [...U.collapsed]);
       renderSideList();
+      // Folded while its header stuck to the top, the group is above what
+      // shows now: back to it.
+      box.querySelector(`[data-grp="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
     } }, icon('chevron-down'), label, items.length > 1 ? h('span', 'grp-count', String(items.length)) : null);
     const menu = (label, fn) => h('button', { type: 'button', class: 'icon-btn grp-more', 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => fn(ev.currentTarget) }, icon('more'));
     // folderActs start a session in folder path of host and put it in a folder group.
@@ -1551,7 +1566,7 @@
     // pinned first.
     const pinned = live.filter((x) => onTop(x.a)).sort((x, y) => y.a.pinnedAtMs - x.a.pinnedAtMs || x.a.id.localeCompare(y.a.id));
     if (pinned.length) {
-      kids.push(h('section', { class: 'grp pinned', 'aria-label': 'Pinned' },
+      kids.push(h('section', { class: 'grp pinned', 'data-grp': 'pinned', 'aria-label': 'Pinned' },
         h('div', 'grp-h', toggleOf('pinned', pinned, icon('pin'), 'Pinned')),
         isOpen('pinned') ? h('ul', 'rows', pinned.map((x) => sessionRow(x, true))) : null));
     }
@@ -1574,12 +1589,12 @@
         body = h('div', 'grp-body', g.subs.map((s) => {
           const t = toggleOf(s.key, s.items, icon('folder', 'grp-fi'), h('span', 'trunc', s.label));
           t.title = s.folder ? shortPath(s.folder) : '';
-          return h('section', { class: 'grp-fold', 'aria-label': 'Folder ' + s.label },
+          return h('section', { class: 'grp-fold', 'data-grp': s.key, 'aria-label': 'Folder ' + s.label },
             h('div', 'grp-h', t, s.host ? h('span', 'grp-where', hostName(s.host)) : null, folderActs(s.host, s.folder, s.label)),
             isOpen(s.key) ? h('ul', 'rows', s.items.map((x) => sessionRow(x, false))) : null);
         }));
       } else if (open) body = h('ul', 'rows', g.items.map((x) => sessionRow(x, !byFolder)));
-      kids.push(h('section', { class: 'grp' + (g.fg ? ' tagged' : ''), 'data-gc': g.fg ? g.fg.color || null : null, 'aria-label': g.fg ? 'Folder group ' + g.label : g.label },
+      kids.push(h('section', { class: 'grp' + (g.fg ? ' tagged' : ''), 'data-grp': g.key, 'data-gc': g.fg ? g.fg.color || null : null, 'aria-label': g.fg ? 'Folder group ' + g.label : g.label },
         h('div', 'grp-h', toggle, where, acts), body));
     }
 
@@ -1663,36 +1678,60 @@
     return h('span', { class: 'wt-mark', title, role: 'img', 'aria-label': wt.dir ? 'In a git worktree' : 'Worked in a git worktree' }, icon('worktree'));
   }
 
-  // subLine says in a few words what is going on in session a of host;
-  // tags: with the tag of its folder group, if it is in one.
+  // placeMark names the folder of a session that stands under no header that
+  // does (pinned, or the list is not grouped by folder): a folder in the
+  // color of its folder group, and its name unless the session's own says
+  // it ("claude-fleet-22" is in fleet).
+  function placeMark(a, fg) {
+    const name = baseName(folderOf(a));
+    const plain = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const said = !name || (a.title && plain(a.name || '').includes(plain(name)));
+    if (said && !fg) return null;
+    return h('span', { class: 'row-place', 'data-gc': (fg && fg.color) || null, title: shortPath(folderOf(a)) + (fg ? `, in the folder group ${fg.name}` : '') },
+      icon('folder'), said ? null : h('span', null, name));
+  }
+
+  // subLine is a row's second line: the machine, then what session a of
+  // host is called on it, or what it waits for or ended with. That it works
+  // is not said: its icon spins. tags: with its folder.
   function subLine(a, host, tags) {
     const k = stateKey(a);
     const mark = wtMark(a);
-    const fg = tags ? groupOf(host, a) : null;
     const zz = !isFinished(a) && isSnoozed(a) ? h('span', { class: 't-snooze', title: `Snoozed until ${clock(a.snoozedUntilMs)}` }, icon('snooze'), clock(a.snoozedUntilMs)) : null;
-    // Under Pinned no header names the folder: the row does.
-    const place = onTop(a) && U.groupBy === 'folder' ? baseName(folderOf(a)) : '';
-    const out = [zz, hostPill(host, onTop(a)), fg ? groupTag(fg) : null,
-      place ? h('span', { class: 'row-place', title: shortPath(folderOf(a)) }, icon('folder'), h('span', null, place)) : null, mark];
+    const out = [zz, hostPill(host, onTop(a)), mark];
+    // say puts a state in words, then what it is about as far as there is room.
+    const say = (cls, what, about) => out.push(h('span', { class: 'row-id', title: what + (about ? ': ' + about : '') },
+      h('span', 'id-end ' + cls, what), about ? h('span', 'id-more', ' · ' + about) : null));
     const runs = (admin && S.workflows.get(agentKey(host, a.id))) || [];
     const run = runs[runs.length - 1];
-    if (k === 'needs_input') out.push(h('span', 't-needs_input', 'Needs input'), a.stateDetail ? h('span', null, '· ' + a.stateDetail) : null);
-    else if (k === 'working') out.push(h('span', 't-working', a.stateDetail || 'Working'));
+    if (k === 'needs_input') say('t-needs_input', 'Needs input', a.stateDetail);
+    else if (k === 'working' && a.stateDetail) out.push(h('span', { class: 't-working', title: a.stateDetail }, a.stateDetail.replace(/ the conversation$/, '')));
     else if (k === 'starting') out.push(h('span', 't-starting', 'Starting…'));
-    else if (k === 'limit') out.push(h('span', 't-limit', 'Usage limit'), h('span', null, '· ' + limitNext(a.usageLimit)));
-    else if (k === 'failed') out.push(h('span', 't-failed', 'Failed'), h('span', null, a.exitCode != null ? `· exit ${a.exitCode}` : a.stateDetail ? '· ' + a.stateDetail : ''));
-    else if (run) {
+    else if (k === 'limit') say('t-limit', 'Usage limit', limitNext(a.usageLimit));
+    else if (k === 'failed') say('t-failed', 'Failed', a.exitCode != null ? `exit ${a.exitCode}` : a.stateDetail);
+    else if (run && k !== 'working') {
       const n = run.bars.length;
       const fin = run.counts.done + run.counts.failed + run.counts.stopped;
-      out.push(h('span', 't-wf', run.name), h('span', null, `· ${run.phase ? run.phase + ' ' : ''}${fin}/${n}`), miniBar(run.bars));
+      const title = `${run.name}: ${run.phase ? run.phase + ', ' : ''}${fin} of ${n} done`;
+      out.push(h('span', { class: 't-wf', title }, run.name), miniBar(run.bars));
     } else {
-      const branch = !a.branch ? '' : mark ? [mark, ' ' + a.branch] : '⎇ ' + a.branch;
-      if (branch) out.pop(); // the mark stands for the branch sign
-      const bits = [a.title ? a.name : '', branch, U.groupBy !== 'folder' ? baseName(folderOf(a)) : ''].filter(Boolean);
-      if (k === 'exited') bits.unshift(a.exitCode ? `Ended · exit ${a.exitCode}` : 'Ended');
-      out.push(h('span', null, bits.length ? bits.flatMap((b, i) => (i ? [' · ', b] : [b])) : place ? '' : shortPath(folderOf(a))));
+      // The branch fleet made for the session is named like it: the mark is enough.
+      const branch = !a.branch || a.branch === 'fleet/' + a.name ? '' : mark ? [mark, ' ' + a.branch] : '⎇ ' + a.branch;
+      if (branch && mark) out.pop(); // the mark stands for the branch sign
+      // The logo says "claude", so a name shows without it, and a long one
+      // is cut before its number, which tells it from its siblings.
+      const called = a.title ? a.name : a.id;
+      const [, name, nr] = /^(.*?)(-\d+)?$/.exec(called.startsWith(a.adapter + '-') ? called.slice(a.adapter.length + 1) : called);
+      out.push(h('span', { class: 'row-id', title: `${a.name} (${a.id})` },
+        k === 'exited' && a.exitCode ? h('span', 'id-end', `Exit ${a.exitCode} · `) : null, // that it ended, Archived says
+        h('span', 'id-name', h('span', null, name), nr || null),
+        branch ? h('span', 'id-more', ' · ', branch) : null));
     }
-    if (!isFinished(a) && a.queue && a.queue.length) out.push(h('span', 't-queue', `· ${a.queue.length} queued${a.queuePaused ? ', paused' : ''}`));
+    if (!isFinished(a) && a.queue && a.queue.length) {
+      const say = `${plural(a.queue.length, 'message')} queued${a.queuePaused ? ', paused' : ''}`;
+      out.push(h('span', { class: 't-queue' + (a.queuePaused ? ' paused' : ''), title: say, role: 'img', 'aria-label': say }, icon('queue'), a.queue.length + (a.queuePaused ? ' paused' : '')));
+    }
+    if (tags) out.push(placeMark(a, groupOf(host, a)));
     return out;
   }
 
@@ -1710,18 +1749,18 @@
   const taskLabel = (t) => t.key + ((t.keys || []).length > 1 ? ` +${t.keys.length - 1}` : '');
   const taskTitle = (t) => ((t.keys || []).length > 1 ? t.keys.join(', ') + '\n' : '') + (t.title ? `${t.key}: ${t.title}` : t.key);
 
-  function rowChips(a, coord) {
+  function rowChips(a) {
     const prs = a.pullRequests || [];
     const open = prs.filter(prOpen);
     const shown = (open.length ? open : prs.slice(-1)).slice(-2);
-    const chips = [coord ? h('span', { class: 'chip coord', title: coordTitle(coord) }, coordKids(coord)) : null, a.task ? taskChip(a.task) : null, ...shown.map(prChip)].filter(Boolean);
+    const chips = [a.task ? taskChip(a.task) : null, ...shown.map(prChip)].filter(Boolean);
     return chips.length ? h('div', 'row-chips', chips) : null;
   }
 
-  // sessionRow is the row of session x; tags: with the tag of its folder
-  // group (where the list is not grouped by them). The list is drawn anew on
-  // every change of any session and every key of a search, but a row only
-  // when something it shows changed: ROWS keeps them.
+  // sessionRow is the row of session x; tags: with its folder (where no
+  // header names it). The list is drawn anew on every change of any session
+  // and every key of a search, but a row only when something it shows
+  // changed: ROWS keeps them.
   const ROWS = new Map(); // agent key -> {li, sig}
 
   function sessionRow(x, tags) {
@@ -1754,14 +1793,14 @@
       href: keyHash(key),
       'aria-current': cur ? 'page' : null,
       'data-key': key,
-      title: a.title ? a.name : null,
     },
-    avatar(a, host),
     h('div', 'row-main',
-      h('div', 'row-top', h('span', 'row-name', label(a)), beside ? icon('split', 'i-sm row-beside') : null, relTime(a.updatedAtMs, 'row-time')),
-      h('div', 'row-sub', subLine(a, host, tags), unread ? h('span', 'unread-dot') : null),
+      h('div', 'row-top', coord ? coordMark(coord) : null, h('span', { class: 'row-name', title: label(a) }, label(a)), beside ? icon('split', 'i-sm row-beside') : null,
+        unread ? h('span', 'unread-dot') : null, relTime(a.updatedAtMs, 'row-time')),
+      h('div', 'row-sub', subLine(a, host, tags),
+        h('span', 'row-end', a.model ? h('span', { class: 'row-model', title: `Model: ${a.model}` }, modelName(a.model)) : null, avatar(a, host))),
       a.note ? h('div', 'row-note', icon('note'), h('span', null, a.note)) : null,
-      rowChips(a, coord),
+      rowChips(a),
       h('span', 'sr-only', [k === 'working' ? 'working' : '', unread ? 'new reply' : '', beside ? 'open in the split view' : ''].filter(Boolean).join(', '))));
     const li = h('li', 'row-wrap', row);
     if (admin) {

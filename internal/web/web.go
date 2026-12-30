@@ -598,6 +598,8 @@ type Agent struct {
 	PinnedAtMs int64 `json:"pinnedAtMs"`
 	// Title is the conversation's title, "" before its first message.
 	Title string `json:"title"`
+	// Model is the model its session runs at, "" if unknown.
+	Model string `json:"model"`
 	// Queue is what the user queued for it, next first; QueuePaused holds
 	// it (after Stop).
 	Queue       []QueuedMessage `json:"queue"`
@@ -811,6 +813,7 @@ func agentOf(a *fleetv1.Agent) Agent {
 		Note:            a.Note,
 		SnoozedUntilMs:  a.SnoozedUntilMs,
 		PinnedAtMs:      a.PinnedAtMs,
+		Model:           a.Model,
 		Title:           a.Title,
 		Queue:           make([]QueuedMessage, 0, len(a.Queue)),
 		QueuePaused:     a.QueuePaused,

@@ -713,6 +713,11 @@ message Agent {
   // The user pinned the agent then (Unix ms): the dashboard lists it above
   // the others, the last pinned first. 0 when it is not pinned.
   int64 pinned_at_ms = 32;
+  // The model the agent's session runs at, as its CLI names it
+  // ("claude-opus-5-5", "gpt-6-luna"), else the one it was launched with
+  // ("opus"); empty until the session names one, and for adapters that
+  // offer no choice of model.
+  string model = 33;
 }
 
 // A tool call an agent waits to be allowed to make: its CLI shows a

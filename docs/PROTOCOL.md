@@ -1054,6 +1054,12 @@ effort the adapter does not offer);
   for it. The daemon keeps it across restarts. A change comes as an
   `agent_upserted` event; `updated_at_ms` stays as it was.
 
+- `Agent.model` is the model its session runs at, as the CLI's transcript
+  last named it ("claude-opus-5-5", "gpt-6-luna"), else the one it was
+  launched with or switched to ("opus"); empty while neither says, and for
+  adapters without a choice of model. A change comes as an
+  `agent_upserted` event; `updated_at_ms` stays as it was.
+
 **`EditQueueRequest{agent, add | remove | paused}` → `EditQueueResponse{agent}`**
 
 - `Agent.queue` are messages the user queued for a live agent, next

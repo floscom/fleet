@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -79,6 +80,10 @@ type agentRec struct {
 	// switched to from fleet, "" for the CLI's default (adapter.Modeler).
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
+	// SeenModel is the model the session's transcript last named, and
+	// ModelScan the transcript it was looked for in (model.go).
+	SeenModel string `json:"seen_model,omitempty"`
+	ModelScan string `json:"model_scan,omitempty"`
 	// AutoResume switches resuming the agent after a usage limit for this
 	// agent; nil follows [limits] auto_resume.
 	AutoResume *bool `json:"auto_resume,omitempty"`
@@ -196,6 +201,7 @@ func (a *agentRec) proto() *fleetv1.Agent {
 		Permissions:     a.permissionsProto(),
 		SnoozedUntilMs:  a.SnoozedUntilMs,
 		PinnedAtMs:      a.PinnedAtMs,
+		Model:           cmp.Or(a.SeenModel, a.Model),
 	}
 }
 

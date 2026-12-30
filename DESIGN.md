@@ -101,29 +101,42 @@ component), `theme.js` (applies the theme before the first paint) and
 
 ## Components and states
 
-- Session row: avatar + state badge, title, one line of what is going on
-  (question, current step, workflow progress, limit, last reply), optional
-  note line, time, pull request chips. Unread (a turn ended while you were
-  elsewhere) = bold title + dot. Grouped by folder by default; status,
+- Session row: two lines, the left side for what the session is called.
+  First: title, time. Second: machine, the session's name on it (without
+  the "claude-" its logo says; cut before its number), then the model and
+  the agent's logo, small, with the state badge. A state that needs words
+  (needs input, usage limit, failed, compacting, a workflow) takes the
+  name's place; working does not, its badge spins. Below, if there are any:
+  the note, ticket and pull request chips. Unread (a turn ended while you
+  were elsewhere) = bold title + dot before the time. The hover actions
+  cover the first line only. A group's header sticks to the top while its
+  sessions scroll, in a folder group the folder's below the group's.
+  Grouped by folder by default; status,
   machine or none from the list's group menu. Groups keep their places
   as sessions come and go: folder groups first in their order, then
   folders A–Z (by machine: starred, this one, then A–Z); only the
   sessions inside a group go newest first.
 - Coordinator: a running session that made tasks on the board which others
   do, while one is open and for a day after the last was finished. Its row
-  is a card in the list, with a chip that says so and counts the open ones;
-  the chip in its chat leads to those tasks. No color and no bold name: it
-  is a role, colors mean states and bold means unread.
+  is a card in the list with the number of open ones before the title; the
+  chip in its chat says so in words and leads to those tasks. No color and
+  no bold name: it is a role, colors mean states and bold means unread.
 - Quick filter: All and Attention always, then Coordinators and the states
   in use.
   Attention takes in what goes no further without a person: needs input, a
   finished turn not read, a limit that won't resume, a paused queue. Its
   count is amber above zero. The session opened from it stays listed while
   it shows.
+- Model: near the end of each row's second line, before the logo, short
+  ("Opus 5.6") and in the muted text colour, the full name on hover;
+  searching finds it.
 - Pinned: a group of its own above all others, whatever the grouping,
-  the last pinned first. Its rows leave their group, so they carry what
-  the header said: the folder, the group's tag, the machine. No color and
-  no mark on the row: the header says it.
+  the last pinned first. Its rows are the same two lines. They leave their
+  group, so after the name a small folder in the group's color stands for
+  the header, with the folder's name where the session's does not say it
+  and there is room. So do all rows no folder header names (snoozed,
+  archived, grouped by status or machine). No mark for the pin itself: the
+  header says it.
 - Snoozed: a group of its own under the live ones, folded, with the time
   the next one is back. Out of the amber card, the counts, the title and
   the badge. No color: nothing is wrong and nobody has to act.

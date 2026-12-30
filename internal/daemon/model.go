@@ -5,6 +5,7 @@ package daemon
 // session from the dashboard (adapter.ModelSwitcher).
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
 	"fleet/internal/tmux"
 	"fleet/internal/transcript"
@@ -102,6 +104,30 @@ func (c *modelCursor) followLocked(md adapter.Modeler, path string, initial adap
 			return
 		}
 	}
+}
+
+// modelParser is parse, noting in seen the model the lines it reads name,
+// for adapters that know how (adapter.Modeler): Agent.model, which lists
+// show without opening the session.
+func modelParser(md adapter.Modeler, seen *adapter.SessionModel, parse transcript.Parser) transcript.Parser {
+	if md == nil {
+		return parse
+	}
+	return func(line []byte) []transcript.Entry {
+		md.ModelLine(line, seen)
+		return parse(line)
+	}
+}
+
+// sawModel takes the model seen in the transcript, if any was, and reports
+// whether that changed the agent's.
+func (a *agentRec) sawModel(seen adapter.SessionModel) bool {
+	name := cmp.Or(seen.Name, seen.Model)
+	if name == "" || name == a.SeenModel {
+		return false
+	}
+	a.SeenModel = name
+	return true
 }
 
 // launched is the session model an agent starts from: what it was
@@ -232,7 +258,7 @@ func (m *manager) switchModel(ctx context.Context, ref, model, effort string) (M
 	var initial adapter.SessionModel
 	if a, err := m.find(id); err == nil {
 		if model != "" {
-			a.Model = model
+			a.Model, a.SeenModel = model, model
 		}
 		if effort != "" {
 			a.Effort = effort
@@ -242,6 +268,7 @@ func (m *manager) switchModel(ctx context.Context, ref, model, effort string) (M
 		}
 		initial = launched(md, a)
 		m.saveLocked()
+		m.broadcastLocked(&fleetv1.Event{Kind: &fleetv1.Event_AgentUpserted{AgentUpserted: a.proto()}})
 	}
 	m.mu.Unlock()
 	c := m.cursor(id)

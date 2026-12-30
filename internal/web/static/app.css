@@ -605,7 +605,7 @@ a.chip.coord { text-decoration: none; }
 .qf-host-name { min-width: 0; }
 .qf-chip[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .qf-chip[aria-pressed="true"] .qf-n { color: inherit; opacity: 0.7; }
-.side-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; }
+.side-scroll { --grp-h: 28px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 12px; scroll-padding-top: var(--grp-h); }
 
 /* Sessions that wait for you, on top of the list. */
 .attn {
@@ -633,9 +633,13 @@ a.chip.coord { text-decoration: none; }
 .attn-go { margin-left: auto; align-self: center; font-size: 12px; font-weight: 650; color: var(--amber); flex: none; }
 
 .grp { margin-top: 8px; }
+/* A group's header stays on top while its sessions scroll under it; in a
+   folder group the folder's below the group's. */
 .grp-h {
+  position: sticky; top: 0; z-index: 3;
   display: flex; align-items: center; gap: 4px;
-  height: 28px; padding: 0 8px 0 10px;
+  height: var(--grp-h); padding: 0 8px 0 10px;
+  background: var(--bg-side);
   color: var(--fg-3);
 }
 .grp-toggle {
@@ -667,7 +671,7 @@ a.chip.coord { text-decoration: none; }
 
 /* Folder groups (groups.go). Their color is a small square before the
    group's name (state badges are round), a rail along its sessions, and
-   the dot of the tag on their rows where the list is grouped otherwise.
+   the folder on their rows where the list is grouped otherwise.
    Without a color, a neutral grey. */
 [data-gc="red"] { --gc: light-dark(#d9382c, #ff7468); }
 [data-gc="orange"] { --gc: light-dark(#e0701f, #ff9a52); }
@@ -686,8 +690,9 @@ a.chip.coord { text-decoration: none; }
   background: var(--gc, var(--fg-4));
 }
 /* A folder of a folder group: a header of its own inside the group, one
-   step in, the folder icon before its name. */
-.grp-fold > .grp-h { padding-left: 18px; }
+   step in (beside the rail), the folder icon before its name. */
+.grp-fold > .grp-h { top: var(--grp-h); z-index: 2; margin-left: 6px; padding-left: 12px; }
+.grp-fold .row-wrap { scroll-margin-top: var(--grp-h); }
 .grp-fold .grp-toggle { color: var(--fg-2); gap: 6px; }
 .grp-fold .grp-toggle > .i:first-child { width: 12px; height: 12px; margin-right: -2px; color: var(--fg-3); }
 .grp-fold .grp-toggle .grp-fi { color: var(--gc, var(--fg-3)); }
@@ -705,7 +710,6 @@ a.chip.coord { text-decoration: none; }
 }
 .grp-tag::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; background: var(--gc, var(--fg-4)); }
 .grp-tag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.row.done .grp-tag { opacity: 0.7; }
 .root-name .grp-tag { max-width: 50%; }
 
 /* The folder group dialog. */
@@ -736,7 +740,7 @@ a.chip.coord { text-decoration: none; }
 .rows { list-style: none; padding: 0 6px; }
 /* Rows out of sight are neither styled nor laid out until they scroll in:
    the list may have hundreds, drawn at every key of a search. */
-.row-wrap { position: relative; border-radius: var(--r-md); overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.row-wrap { position: relative; border-radius: var(--r-md); overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 57px; }
 .row {
   position: relative; z-index: 1;
   display: flex; align-items: flex-start; gap: 10px;
@@ -754,7 +758,16 @@ a.chip.coord { text-decoration: none; }
 /* One that coordinates others stands out as a card in the list. */
 .row.coord { background: light-dark(#ffffff, #1e1e1e); box-shadow: inset 0 0 0 1px var(--line); }
 .row-wrap:has(> .row.coord) { margin: 2px 0; }
-.row.coord .badge { box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e1e); background-color: light-dark(#ffffff, #1e1e1e); }
+.row.coord .badge { box-shadow: 0 0 0 1.5px light-dark(#ffffff, #1e1e1e); background-color: light-dark(#ffffff, #1e1e1e); }
+/* How many tasks it has open, before its name. */
+.co-mark {
+  display: inline-flex; align-items: center; gap: 3px; flex: none; align-self: center;
+  height: 17px; padding: 0 5px 0 4px;
+  border-radius: 999px;
+  background: var(--bg-active); color: var(--fg);
+  font-size: 11px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.co-mark .i { width: 11px; height: 11px; stroke-width: 2; }
 @media (hover: hover) { .row.coord:hover { background: light-dark(#fafafa, #222222); } }
 .row.coord[aria-current="page"] { background: var(--bg-selected); }
 
@@ -769,13 +782,18 @@ a.chip.coord { text-decoration: none; }
 }
 .av .logo { width: 14px; height: 14px; }
 .row.done .av { opacity: 0.6; }
+/* On a row the logo is small and stands at the end of the second line,
+   under the time; what the session is called has the room on the left. */
+.row .av { width: 20px; height: 20px; margin: 0; border-radius: 6px; }
+.row .av .logo { width: 12px; height: 12px; }
 .badge {
   position: absolute; right: -4px; bottom: -4px;
   width: 11px; height: 11px; border-radius: 50%;
   box-shadow: 0 0 0 2px var(--bg-side);
   background: var(--bg-side);
 }
-.row[aria-current="page"] .badge { box-shadow: 0 0 0 2px var(--bg-selected); background: var(--bg-selected); }
+.row .badge { right: -3px; bottom: -3px; width: 10px; height: 10px; box-shadow: 0 0 0 1.5px var(--bg-side); }
+.row[aria-current="page"] .badge { box-shadow: 0 0 0 1.5px var(--bg-selected); background: var(--bg-selected); }
 .badge.working { border: 2px solid var(--blue-dot); border-top-color: transparent; animation: spin 0.9s linear infinite; }
 .badge.wf { border: 2px solid var(--violet-dot); border-top-color: transparent; animation: spin 0.9s linear infinite; }
 .badge.starting { background: var(--blue-dot); animation: pulse 1.2s ease-in-out infinite; }
@@ -784,13 +802,13 @@ a.chip.coord { text-decoration: none; }
 .badge.limit { background: var(--orange-dot); }
 
 .row-main { flex: 1; min-width: 0; }
-.row-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.row-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .row-name { font-size: 13.5px; font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row.unread .row-name { font-weight: 600; }
-.row-time { margin-left: auto; flex: none; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.row-time { margin-left: auto; padding-left: 4px; flex: none; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .row.unread .row-time { color: var(--fg); font-weight: 600; }
 .row-sub {
-  display: flex; align-items: center; gap: 6px; min-width: 0;
+  display: flex; align-items: center; gap: 5px; min-width: 0;
   margin-top: 2px;
   font-size: 12.5px; color: var(--fg-3);
 }
@@ -809,10 +827,20 @@ a.chip.coord { text-decoration: none; }
 .host-pill .i { flex: none; width: 11px; height: 11px; stroke-width: 2; color: var(--fg-3); }
 .host-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row.done .host-pill { opacity: 0.7; }
-/* The folder of a pinned session, which stands under no folder's header. */
-.row-sub .row-place { display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; max-width: 45%; color: var(--fg-2); }
-.row-place .i { flex: none; width: 12px; height: 12px; stroke-width: 2; color: var(--fg-3); }
-.row-place span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* The folder of a session that stands under no folder's header (pinned, or
+   grouped otherwise), in its folder group's color. It takes the room the
+   session's name leaves; with none for a few letters its own name wraps
+   out of sight and the icon stays. */
+.row-sub .row-place { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 3px; flex: 1 1 12px; min-width: 12px; max-width: max-content; height: 16px; line-height: 16px; color: var(--fg-2); }
+.row-place .i { flex: none; width: 12px; height: 16px; stroke-width: 2; color: var(--gc, var(--fg-3)); }
+.row-place span { flex: 0 1 auto; max-width: calc(100% - 15px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 26px; }
+/* What the session is called on its machine: the name keeps its number, and
+   what follows it (branch, folder) shows as far as there is room. */
+.row-sub > .row-id { display: flex; flex-wrap: wrap; flex: 0 1 auto; height: 18px; line-height: 18px; }
+.id-name { display: flex; flex: 1000 1 60px; min-width: 0; max-width: max-content; }
+.id-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.id-more { flex: 1 1 44px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.id-end { flex: none; white-space: pre; }
 .row-sub .wt-mark { flex: none; overflow: visible; display: inline-flex; align-items: center; vertical-align: -1.5px; color: var(--fg-3); }
 .wt-mark .i { width: 12px; height: 12px; stroke-width: 2; }
 .row-sub .t-needs_input, .row-sub .t-starting, .row-sub .t-limit, .row-sub .t-failed { flex: none; }
@@ -821,13 +849,20 @@ a.chip.coord { text-decoration: none; }
 .row-sub .t-limit { color: var(--orange); }
 .row-sub .t-failed { color: var(--red); }
 .row-sub .t-wf { color: var(--violet); }
-.row-sub .t-queue { flex: none; }
+.row-sub .t-queue { flex: none; display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; }
+.t-queue .i { width: 12px; height: 12px; stroke-width: 2; }
+.row-sub .t-queue.paused { color: var(--warn); }
 .row-sub .t-snooze { flex: none; display: inline-flex; align-items: center; gap: 3px; }
 .t-snooze .i { width: 12px; height: 12px; stroke-width: 2; }
 /* The session in the split view's other half. */
 .row.beside { background: var(--bg-hover); }
 .row-beside { flex: none; align-self: center; width: 13px; height: 13px; color: var(--fg-3); }
 .unread-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); align-self: center; margin-left: auto; }
+.unread-dot + .row-time { margin-left: 0; padding-left: 0; }
+/* The model and the agent's logo, at the end of the line, under the time.
+   What the session is called takes the room left. */
+.row-sub > .row-end { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 50%; margin-left: auto; overflow: visible; }
+.row-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .row-note {
   display: flex; align-items: flex-start; gap: 6px;
   margin-top: 6px; padding: 4px 8px;
@@ -846,18 +881,19 @@ a.chip.coord { text-decoration: none; }
 .mini-bar .running { background: var(--violet-dot); animation: pulse 1.4s ease-in-out infinite; }
 .mini-bar .failed { background: var(--red); }
 
-/* Hover actions of a row (desktop); swipe actions on touch screens. */
+/* Hover actions of a row (desktop), over its first line: the model and the
+   state stay in sight. Swipe actions on touch screens. */
 .row-acts {
-  position: absolute; z-index: 2; top: 6px; right: 6px;
+  position: absolute; z-index: 2; top: 4px; right: 4px;
   display: none; gap: 2px;
-  padding: 2px; border-radius: var(--r-sm);
+  padding: 0 0 0 4px; border-radius: var(--r-sm);
   background: light-dark(#ededed, #1b1b1b);
 }
 .row-wrap:has(> .row.coord) .row-acts { background: light-dark(#fafafa, #222222); }
 .row-wrap:focus-within .row-acts { display: flex; }
 @media (hover: hover) { .row-wrap:hover .row-acts { display: flex; } }
 .row-wrap:has(.row[aria-current="page"]) .row-acts { background: var(--bg-selected); }
-.row-acts .icon-btn { width: 28px; height: 28px; }
+.row-acts .icon-btn { width: 28px; height: 24px; }
 .row-acts .icon-btn .i { width: 16px; height: 16px; }
 .swipe-act {
   position: absolute; inset: 0; z-index: 0;
@@ -975,11 +1011,17 @@ a.chip.coord { text-decoration: none; }
   .av { width: 32px; height: 32px; border-radius: 10px; }
   .av .logo { width: 17px; height: 17px; }
   .badge { width: 13px; height: 13px; right: -3px; bottom: -3px; }
+  .row .av { width: 24px; height: 24px; border-radius: 7px; }
+  .row .av .logo { width: 14px; height: 14px; }
+  .row .badge { width: 11px; height: 11px; }
+  .co-mark { height: 20px; padding: 0 7px 0 6px; font-size: 12.5px; }
+  .co-mark .i { width: 13px; height: 13px; }
   .row-name { font-size: 15.5px; }
   .row-time { font-size: 13px; }
   .row-sub { font-size: 14px; margin-top: 3px; }
+  .row-model { font-size: 12.5px; }
+  .row-sub > .row-id { height: 20px; line-height: 20px; }
   .row-sub .host-pill { height: 21px; padding: 0 8px 0 6px; font-size: 12.5px; }
-  .row-sub .grp-tag { height: 21px; padding: 0 8px 0 7px; font-size: 12.5px; }
   .host-pill .i { width: 13px; height: 13px; }
   .row-note { font-size: 13px; }
   .grp-toggle { font-size: 13px; }
@@ -2592,7 +2634,7 @@ html, body { overscroll-behavior: none; }
   .search .icon-btn { width: 40px; height: 40px; margin-right: -6px; }
   .q-clear { width: 36px; height: 36px; margin-right: -4px; }
   .devdots { height: 44px; }
-  .grp-h { height: 40px; }
+  .side-scroll { --grp-h: 40px; }
   .grp-toggle { height: 40px; }
   .step-row { min-height: 44px; }
   .btn.sm, .seg button, .recent-chip { min-height: 40px; }

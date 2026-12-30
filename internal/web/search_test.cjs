@@ -22,7 +22,7 @@ function dashboard() {
     Date, S: { server: {}, peers: [], labels: {}, groups: [], workflows: new Map(), board: null }, unread: new Set(),
     hostName: (id) => (id ? 'studio' : 'zerox'), groupOf: () => null,
   });
-  const code = ["const isFinished", "const isSnoozed", "const agentKey", "const baseName", "const folderOf", "const TEXTS",
+  const code = ["const isFinished", "const isSnoozed", "const agentKey", "const baseName", "const folderOf", "function modelName(", "const TEXTS",
     "function searchText(", "function matches(", "function attention(", "const boardHost", "function coordinates(", "function palScore("].map(fn).join('\n');
   vm.runInContext(code + '\nconst isUnread = (host, a) => a.state === "idle" && unread.has(agentKey(host, a.id));', context);
   const run = (js, vars) => vm.runInContext(js, Object.assign(context, vars));
@@ -101,4 +101,20 @@ test('search: names come before what only mentions the word', () => {
   assert.deepEqual(ranks, [...ranks].sort((x, y) => x - y));
   assert.equal(new Set(ranks).size, 4);
   assert.equal(score('Something else'), -1);
+});
+
+test('models: short on the row, found by a search', () => {
+  const d = dashboard();
+  const name = (m) => d.context.modelName(m);
+  assert.equal(name('claude-opus-5-5'), 'Opus 5.5');
+  assert.equal(name('claude-opus-5-5[1m]'), 'Opus 5.5');
+  assert.equal(name('claude-haiku-5-5-20261001'), 'Haiku 5.5');
+  assert.equal(name('claude-opus-4-20250514'), 'Opus 4');
+  assert.equal(name('us.anthropic.claude-sonnet-5-6-v1:0'), 'Sonnet 5.6');
+  assert.equal(name('Opus 5.5 (1M context)'), 'Opus 5.5');
+  assert.equal(name('opus'), 'Opus');
+  assert.equal(name('gpt-6-luna'), 'gpt-6-luna');
+  assert.equal(name(undefined), '');
+  assert.ok(d.finds({ id: '1', model: 'claude-opus-5-5' }, ['opus 5.5']));
+  assert.ok(!d.finds({ id: '2', model: 'claude-sonnet-5-6' }, ['opus']));
 });

@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	fleetv1 "fleet/gen/fleetv1"
+	"fleet/internal/adapter"
 	"fleet/internal/transcript"
 	"fleet/internal/web"
 )
@@ -218,8 +219,8 @@ func (m *manager) watchPulls(ctx context.Context) {
 
 // scanPulls reads agent id's transcript from where the last scan stopped,
 // at most about limit bytes, adds the pull requests it finds, takes the
-// session's title on the way (titles.go), and returns how many bytes it
-// read. The new offset is saved with the next save.
+// session's title (titles.go) and model (model.go) on the way, and returns
+// how many bytes it read. The new offset is saved with the next save.
 func (m *manager) scanPulls(id string, limit int64) int64 {
 	s, err := m.session(id)
 	if err != nil || s.t == nil || s.path == "" {
@@ -238,13 +239,17 @@ func (m *manager) scanPulls(id string, limit int64) int64 {
 	} else {
 		scan = prScan{Path: s.path}
 	}
-	titled := a.TitleScan == s.path
+	titled, modelled := a.TitleScan == s.path, a.ModelScan == s.path
 	m.mu.Unlock()
 
 	fi, err := os.Stat(s.path)
-	if err != nil || (fi.Size() == scan.Off && titled) {
+	if err != nil || (fi.Size() == scan.Off && titled && modelled) {
 		return 0
 	}
+	ad, _ := m.d.opts.Adapters.Get(s.agent.GetAdapter())
+	md, _ := ad.(adapter.Modeler)
+	var seen adapter.SessionModel
+	parse := modelParser(md, &seen, s.t.ParseTranscript)
 	if fi.Size() < scan.Off {
 		scan = prScan{Path: s.path} // replaced
 	}
@@ -252,9 +257,9 @@ func (m *manager) scanPulls(id string, limit int64) int64 {
 	var found []foundPR
 	var titles titleFind
 	for scan.Off-start < limit {
-		p, err := transcript.Forward(s.path, scan.Off, s.t.ParseTranscript)
+		p, err := transcript.Forward(s.path, scan.Off, parse)
 		if errors.Is(err, transcript.ErrShrunk) {
-			scan, start, found, titles = prScan{Path: s.path}, 0, nil, titleFind{}
+			scan, start, found, titles, seen = prScan{Path: s.path}, 0, nil, titleFind{}, adapter.SessionModel{}
 			continue
 		}
 		if err != nil {
@@ -281,6 +286,12 @@ func (m *manager) scanPulls(id string, limit int64) int64 {
 			titles.first = back.first
 			read += n
 		}
+		// And for its model: the end names the one in use.
+		if md != nil && !modelled {
+			if back, err := transcript.Backward(s.path, scan.Off, parse); err == nil {
+				read += back.End - back.Start
+			}
+		}
 	}
 
 	m.mu.Lock()
@@ -290,9 +301,10 @@ func (m *manager) scanPulls(id string, limit int64) int64 {
 		return read
 	}
 	a.PRScan = &scan
-	a.TitleScan = s.path
-	if a.applyTitle(titles) {
-		// Like a note, a title leaves UpdatedAtMs alone: lists sort by it.
+	a.TitleScan, a.ModelScan = s.path, s.path
+	retitled, remodelled := a.applyTitle(titles), a.sawModel(seen)
+	if retitled || remodelled {
+		// Like a note, these leave UpdatedAtMs alone: lists sort by it.
 		m.saveLocked()
 		m.broadcastLocked(&fleetv1.Event{Kind: &fleetv1.Event_AgentUpserted{AgentUpserted: a.proto()}})
 	}

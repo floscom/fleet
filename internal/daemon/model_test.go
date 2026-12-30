@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
@@ -161,5 +163,65 @@ func TestWebModel(t *testing.T) {
 	chatModel("stopped", "big", "big", "hi", false)
 	if code := e.webCall("POST", path+"/model", `{"model":"big"}`, &fail); code != 400 || !strings.Contains(fail.Error, "not running") {
 		t.Fatalf("switch a stopped agent: %d %+v", code, fail)
+	}
+}
+
+// TestAgentModel: Agent.model, which lists show, is what the launch asked
+// for until the transcript names a model, then that; a switch from the
+// dashboard shows at once; and a transcript read before models were is
+// looked at once for it.
+func TestAgentModel(t *testing.T) {
+	interval := pullInterval
+	pullInterval = 50 * time.Millisecond
+	t.Cleanup(func() { pullInterval = interval })
+
+	e := newWebEnv(t)
+	c := e.dialUnix()
+	a := c.run(&fleetv1.RunAgentRequest{Adapter: "modeled", Root: "code", Model: "big", Effort: "hi", ExtraArgs: []string{"cat"}})
+	id := a.GetId()
+	if a.GetModel() != "big" {
+		t.Fatalf("launched with %q", a.GetModel())
+	}
+	file := filepath.Join(testAdapter{}.TranscriptDir(""), a.GetSessionId()+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("hello\nmodel=new-9 effort=lo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runs := func(c *client, what, model string) {
+		t.Helper()
+		c.waitAgent(id, what, func(a *fleetv1.Agent) bool { return a.GetModel() == model })
+	}
+	runs(c, "the transcript's model", "new-9")
+
+	// An upgraded daemon: the transcript was read to its end already.
+	e.stop()
+	records := filepath.Join(e.home, "agents.json")
+	raw, err := os.ReadFile(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := string(raw)
+	for _, key := range []string{"seen_model", "model_scan"} {
+		before = regexp.MustCompile(`\s*"`+key+`": "[^"]*",`).ReplaceAllString(before, "")
+	}
+	if strings.Contains(before, "new-9") {
+		t.Fatalf("the record keeps the model: %s", before)
+	}
+	if err := os.WriteFile(records, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	c = e.dialUnix()
+	runs(c, "the model of a transcript read before", "new-9")
+
+	var sw struct{ Model *web.Model }
+	if code := e.webCall("POST", "/api/agents/"+id+"/model", `{"model":"tiny","effort":""}`, &sw); code != 200 {
+		t.Fatalf("switch: %d", code)
+	}
+	var list struct{ Agents []struct{ ID, Model string } }
+	if code := e.webCall("GET", "/api/agents", "", &list); code != 200 || len(list.Agents) != 1 || list.Agents[0].Model != "tiny" {
+		t.Fatalf("GET /api/agents: %d %+v", code, list.Agents)
 	}
 }
