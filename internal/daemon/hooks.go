@@ -94,6 +94,10 @@ func (m *manager) applyHookLocked(a *agentRec, ad adapter.Adapter, upd adapter.S
 	}
 	changed := false
 	if upd.SessionID != "" && upd.SessionID != a.SessionID {
+		// The transcript of the session before is not this one's.
+		if a.SessionID != "" && upd.Transcript == "" {
+			a.Transcript = ""
+		}
 		a.SessionID, a.Dialogs = upd.SessionID, nil
 		changed = true
 	}

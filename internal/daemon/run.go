@@ -396,6 +396,18 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 	env["FLEET_SECRETS"] = filepath.Join(stateDir, secretsDir)
 	env["FLEET_SOCKET"] = config.SocketPath()
 	env["FLEET_HOME"] = config.Path()
+	if spec.ReportEnv != "" {
+		path, err := m.openReportSocket(a.ID, stateDir)
+		if err != nil {
+			return res, err
+		}
+		env[spec.ReportEnv] = path
+		defer func() {
+			if err != nil {
+				m.closeListener(reportKey + a.ID)
+			}
+		}()
+	}
 	if !sandboxed {
 		// `fleet` in the agent's shell is this daemon's own binary, the
 		// one that speaks its protocol (fleet msg, bus.go).

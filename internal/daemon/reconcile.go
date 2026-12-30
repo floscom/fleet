@@ -87,6 +87,7 @@ func (m *manager) adopt(ctx context.Context) error {
 	adopted := 0
 	hooks := map[string]string{} // agent id -> state dir
 	sandboxed := false
+	reports := map[string]string{} // agent id -> state dir
 	for _, a := range m.sortedLocked() {
 		sandboxed = sandboxed || a.Container != ""
 		if !a.live() {
@@ -101,6 +102,11 @@ func (m *manager) adopt(ctx context.Context) error {
 		adopted++
 		if a.Container != "" {
 			hooks[a.ID] = a.stateDir()
+		}
+		if ad, ok := m.d.opts.Adapters.Get(a.Adapter); ok {
+			if _, ok := ad.(adapter.Reporter); ok {
+				reports[a.ID] = a.stateDir()
+			}
 		}
 		if a.State == stateStarting {
 			a.State = stateRunning
@@ -123,6 +129,11 @@ func (m *manager) adopt(ctx context.Context) error {
 	for id, dir := range hooks {
 		if err := m.openHookSocket(id, dir); err != nil {
 			m.d.log.Warn("reopening hook socket failed", "agent", id, "err", err)
+		}
+	}
+	for id, dir := range reports {
+		if _, err := m.openReportSocket(id, dir); err != nil {
+			m.d.log.Warn("reopening report socket failed", "agent", id, "err", err)
 		}
 	}
 	if sandboxed {
@@ -189,6 +200,7 @@ func (m *manager) reconcile(ctx context.Context) {
 	}
 	m.mu.Unlock()
 
+	m.closeDeadReportSockets()
 	for _, a := range released {
 		m.releaseSandbox(ctx, a.ID, a.Container)
 	}

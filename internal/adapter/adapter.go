@@ -31,6 +31,9 @@
 //   - resuming sessions stopped by a usage limit once it resets: implement
 //     Limiter.
 //   - skills shared across the fleet: implement SkillDirer.
+//   - state a CLI reports itself over a socket, instead of hooks: implement
+//     Reporter and set LaunchSpec.ReportEnv.
+//   - a CLI that Esc alone does not stop: implement Interrupter.
 package adapter
 
 import (
@@ -156,6 +159,29 @@ type Decision struct {
 	Always bool
 	// Message, with a denial, tells the agent why or what to do instead.
 	Message string
+}
+
+// Reporter is implemented by adapters whose CLI reports its state itself,
+// as JSON lines on a unix socket whose path it reads from the environment
+// (LaunchSpec.ReportEnv). Each line reaches HandleHook as a ReportEvent.
+type Reporter interface {
+	// ReportReply is what to write back for a report, nil for nothing.
+	ReportReply(report []byte) []byte
+	// CurrentSession is the id of the session the CLI went on to from
+	// sessionID without reporting it (such as after /clear), "" if it is
+	// still in sessionID or that is unknown. home is as for TranscriptDir.
+	CurrentSession(home, sessionID string) string
+}
+
+// ReportEvent is the HookEvent.Event of a Reporter's report.
+const ReportEvent = "Report"
+
+// Interrupter is implemented by adapters whose CLI is not interrupted by
+// one Esc.
+type Interrupter interface {
+	// InterruptKeys are the keys that stop the turn, by tmux key name,
+	// pressed one after the other. dialog is set while the CLI waits in one.
+	InterruptKeys(dialog bool) []string
 }
 
 // TranscriptImager is implemented by Transcripters whose transcripts hold
@@ -321,6 +347,9 @@ type TokenScan struct {
 	Model string
 	// Total is the running total recorded last, for CLIs that keep one.
 	Total int64
+	// Prev are the running totals recorded last, for CLIs that keep one per
+	// kind of token.
+	Prev Tokens
 }
 
 // TokenUse is what one reply of a model used.
@@ -558,6 +587,9 @@ type LaunchSpec struct {
 	UnsetEnv []string
 	// SessionID is the adapter's own session id if known up front.
 	SessionID string
+	// ReportEnv names the environment variable a Reporter reads the path of
+	// its report socket from; the daemon sets it.
+	ReportEnv string
 }
 
 // HookEvent is what `fleet hook` delivered.
@@ -565,6 +597,9 @@ type HookEvent struct {
 	AgentID string
 	Event   string
 	Payload []byte
+	// Transcript is the session's transcript, for a ReportEvent: reports do
+	// not name it. "" while there is none.
+	Transcript string
 }
 
 // StateUpdate is a state change derived from a hook.

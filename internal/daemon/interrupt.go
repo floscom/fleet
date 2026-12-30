@@ -17,6 +17,8 @@ var (
 	interruptWait = 3 * time.Second
 	// interruptPoll is how often the transcript is read meanwhile.
 	interruptPoll = 100 * time.Millisecond
+	// interruptGap is between the keys of an adapter.Interrupter.
+	interruptGap = 250 * time.Millisecond
 )
 
 // interruptKey interrupts a turn in the CLIs fleet drives (Claude Code,
@@ -48,6 +50,12 @@ func (m *manager) interrupt(ctx context.Context, ref string) (*fleetv1.Agent, bo
 		return nil, false, errf(codeInvalid, "agent %s is not working", a.ID)
 	}
 	id, session := a.ID, a.TmuxSession
+	keys := []string{interruptKey}
+	if ad, ok := m.d.opts.Adapters.Get(a.Adapter); ok {
+		if i, ok := ad.(adapter.Interrupter); ok {
+			keys = i.InterruptKeys(a.State == stateNeedsInput)
+		}
+	}
 	// The turn ends now: the next queued message would undo the Stop.
 	m.pauseQueueLocked(a)
 	m.mu.Unlock()
@@ -60,8 +68,14 @@ func (m *manager) interrupt(ctx context.Context, ref string) (*fleetv1.Agent, bo
 			off = fi.Size()
 		}
 	}
-	if err := m.d.tmux.SendKeys(ctx, session, interruptKey); err != nil {
-		return nil, false, err
+	for i, key := range keys {
+		if i > 0 {
+			// Keys sent at once can read as one (Alt+Esc).
+			time.Sleep(interruptGap)
+		}
+		if err := m.d.tmux.SendKeys(ctx, session, key); err != nil {
+			return nil, false, err
+		}
 	}
 	done := off >= 0 && interrupted(ctx, s.path, off, s.t.ParseTranscript)
 

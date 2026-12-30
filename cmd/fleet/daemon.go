@@ -22,6 +22,7 @@ import (
 	"fleet/internal/adapter/agy"
 	"fleet/internal/adapter/claude"
 	"fleet/internal/adapter/codex"
+	"fleet/internal/adapter/fx"
 	"fleet/internal/adapter/gemini"
 	"fleet/internal/adapter/shell"
 	"fleet/internal/client"
@@ -127,6 +128,7 @@ func registry(cfg *config.Config) *adapter.Registry {
 	ac := func(id string) config.AdapterConfig { return cfg.Adapters[id] }
 	return adapter.NewRegistry(
 		agy.New(ac(agy.ID).Binary, nil),
+		fx.New(ac(fx.ID).Binary, nil),
 		claude.New(ac(claude.ID).Binary, nil),
 		codex.New(ac(codex.ID).Binary, nil),
 		gemini.New(ac(gemini.ID).Binary, nil),

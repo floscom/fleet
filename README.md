@@ -1512,11 +1512,18 @@ Honest limits:
 
 An adapter tells fleet how to launch one agent CLI and how to turn its hook
 events into agent states. v1 ships `claude` (Claude Code), `codex` (Codex
-CLI), `gemini` (Gemini CLI), `agy` (Antigravity CLI) and `shell` (your
-login shell, no status). See
+CLI), `gemini` (Gemini CLI), `agy` (Antigravity CLI), `fx` (fx) and `shell`
+(your login shell, no status). See
 [internal/adapter/README.md](internal/adapter/README.md) for how to write
 one, and for what was verified about the Claude Code, Codex, Gemini and
-Antigravity behaviour.
+Antigravity and fx behaviour.
+
+fx reports its state over a socket fleet gives each of its sessions, so
+nothing is written into `~/.fx`. Sign in with `fx login` (or in the
+session's terminal), and set the provider and permission mode in fx as
+usual. Its questions and permission dialogs are answered in its terminal,
+plan usage shows for a Grok subscription, and resuming a session is not
+supported yet.
 
 Antigravity reports its state through its status line, which fleet sets for
 its own sessions only, so nothing is written into `~/.gemini`. A status

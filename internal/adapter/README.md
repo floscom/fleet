@@ -10,6 +10,8 @@ process itself.
 | `claude` | Claude Code | hooks in a generated `--settings` file             |
 | `codex`  | Codex CLI   | hooks passed as `-c hooks.<Event>=...` overrides   |
 | `gemini` | Gemini CLI  | hooks of an extension fleet installs in `~/.gemini` |
+| `agy`    | Antigravity CLI | a status line set by `--settings` |
+| `fx`     | fx | reports on a socket (`adapter.Reporter`) |
 | `shell`  | `$SHELL -l` | none (the simplest example)                        |
 
 Shared helpers:
@@ -101,11 +103,15 @@ Shared helpers:
     its `ID` when the CLI repeats it on several lines or files: a session
     counts an ID once. No token may be in two fields, so take cached tokens
     out of an input count that includes them.
-13. Register it in `cmd/fleet`. Test argv construction, generated files
+13. Own reports (optional): a CLI that runs no hooks but reports its state
+    over a unix socket implements `adapter.Reporter`, and `Launch` names
+    the variable the socket's path goes into (`LaunchSpec.ReportEnv`). One
+    that Esc alone does not stop implements `adapter.Interrupter`.
+14. Register it in `cmd/fleet`. Test argv construction, generated files
     (parse them back), and `HandleHook` with payloads captured from the
     real CLI.
 
-## Verified agent behaviour (claude 2.1.280, codex 0.154.0, gemini 0.66.0, agy 1.6.6)
+## Verified agent behaviour (claude 2.1.280, codex 0.154.0, gemini 0.66.0, agy 1.6.6, fx 0.0.21)
 
 ### Claude Code
 
@@ -224,3 +230,25 @@ Shared helpers:
   SSH; without `SSH_CONNECTION` the CLI does not read it (Linux).
 - `reviewing` is a documented `agent_state` not seen here; fleet treats it
   as `needs input`.
+
+### fx
+
+- Stable fx runs no hooks ("Stable fx cannot apply hooks"). With
+  `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` set it sends JSON lines of
+  Herdr's protocol: `pane.report_agent_session` once at startup (also on
+  `-r`), then `pane.report_agent` with `idle`, `working` or `blocked`
+  (`custom_status` `permission` or `question`). An answer, a refusal and an
+  interrupt are all followed by a report.
+- `/clear` reports no new session. It writes `closed` to the old log and
+  the new one appears with its first turn (`CurrentSession`).
+- Sessions are `~/.fx/sessions/v2/<id>/log.jsonl`; `FX_HOME` replaces
+  `~/.fx`. `tool_running` is written while a dialog waits, `tool_call` with
+  the reply once the call ran. Subagents are sessions of their own, named by
+  `child_spawned`. `set`/`usage` holds the session's running token totals,
+  cached tokens counted in the input.
+- While it works one Esc only arms the interrupt, the second stops the
+  turn. In a dialog one Esc cancels the turn.
+- A new directory asks for no trust. Signed out, fx shows its sign-in
+  choice first. The permission mode is `auto` unless set otherwise.
+- An image path in the prompt is attached as an image. A prompt goes after
+  `--`.

@@ -324,6 +324,11 @@ func (m *manager) openHookSocket(id, stateDir string) error {
 // closeHookSocket stops an agent's hook socket, if it has one, and removes
 // the socket file.
 func (m *manager) closeHookSocket(id string) {
+	m.closeListener(id)
+}
+
+// closeListener stops the socket registered in hookLns under id.
+func (m *manager) closeListener(id string) {
 	m.hookMu.Lock()
 	ln := m.hookLns[id]
 	delete(m.hookLns, id)
