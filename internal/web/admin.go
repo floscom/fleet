@@ -287,6 +287,8 @@ func (s *Server) apiHandler() http.Handler {
 	admin.HandleFunc("PUT /api/roots/{name}", s.apiUpdateRoot)
 	admin.HandleFunc("DELETE /api/roots/{name}", s.apiRemoveRoot)
 	admin.HandleFunc("PUT /api/workdir", s.apiSetWorkDir)
+	admin.HandleFunc("GET /api/settings", s.apiSettings)
+	admin.HandleFunc("PUT /api/settings", s.apiSettings)
 	admin.HandleFunc("PUT /api/machines/{id}", s.apiSetLabel)
 	admin.HandleFunc("PUT /api/groups", s.apiSetGroups)
 	admin.HandleFunc("GET /api/repos", s.apiRepos)
@@ -446,6 +448,23 @@ func (s *Server) apiRoots(w http.ResponseWriter, r *http.Request) {
 		Roots   []Root `json:"roots"`
 		WorkDir string `json:"workDir"`
 	}{rootsOf(s.opts.Source.Roots()), s.opts.Source.WorkDir()})
+}
+
+// apiSettings answers the daemon's settings, {"pullOnStart"}; a PUT changes
+// those in its body first.
+func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PullOnStart *bool `json:"pullOnStart"`
+	}
+	if r.Method == http.MethodPut && !decode(w, r, &req) {
+		return
+	}
+	st, err := s.opts.Source.Settings(&fleetv1.SettingsRequest{PullOnStart: req.PullOnStart})
+	if err != nil {
+		s.writeSourceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"pullOnStart": st.GetPullOnStart()})
 }
 
 // apiSetWorkDir sets the work folder to {"path"} ("" for the home

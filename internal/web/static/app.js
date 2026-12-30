@@ -40,6 +40,7 @@
     usage: new Map(), // server id -> agent CLIs and their plan usage (see pollUsage)
     host: new Map(), // server id -> how its machine is doing (see pollUsage)
     update: new Map(), // server id -> where its daemon stands with updates (see pollUsage)
+    settings: new Map(), // server id -> its daemon's settings, for Devices ({pullOnStart}; null: older than settings)
     peerRoots: new Map(), // server id of another fleet -> its roots, for Devices
     peerWork: new Map(), // server id of another fleet -> its work folder
     labels: {}, // server id -> {name, star}: what this dashboard calls a machine, and whether it is starred
@@ -11078,7 +11079,7 @@
           if (small()) go('#/');
           else toast('The sessions are grouped by machine now');
         } }, 'Show them') : null));
-      if (admin) out.push(updateSec(m), rootsSec(m));
+      if (admin) out.push(updateSec(m), pullSec(m), rootsSec(m));
     }
     return h('section', { class: 'mach' + (up ? '' : m.state === 'not_joined' ? ' warn' : ' off'), 'aria-label': m.name }, out);
   }
@@ -11160,12 +11161,50 @@
       h('label', 'set-row grow', h('div', 'grow', h('div', null, 'Automatic updates'), h('div', 'sub', sub)), sw), now);
   }
 
+  // machineAPI is the start of the admin routes of machine id.
+  const machineAPI = (id) => (id === (S.server && S.server.id) ? '/api/' : `/api/hosts/${encodeURIComponent(id)}/`);
+
+  // pullSec: whether sessions starting on the machine are asked to pull
+  // first when their branch is behind. Older daemons have no such setting.
+  function pullSec(m) {
+    const id = m.id === '' ? (S.server && S.server.id) : m.id;
+    if (!id) return null;
+    if (!S.settings.has(id)) loadSettings(id);
+    const s = S.settings.get(id);
+    if (!s) return null;
+    const sw = h('input', {
+      type: 'checkbox', class: 'switch', checked: s.pullOnStart, 'aria-label': 'Pull before a session starts on ' + m.name,
+      onchange: async (ev) => {
+        ev.target.disabled = true;
+        try {
+          S.settings.set(id, await api('PUT', machineAPI(id) + 'settings', { pullOnStart: ev.target.checked }));
+        } catch (e) {
+          toast(`Could not change the setting of ${m.name}: ${e.message}`, 'error');
+        }
+        renderDevices();
+      },
+    });
+    return h('div', 'mach-upd',
+      h('label', 'set-row grow', h('div', 'grow', h('div', null, 'Pull before starting'),
+        h('div', 'sub', s.pullOnStart ? 'If a branch is behind its remote, a new session is asked to pull first.' : 'New sessions start on the commits the folder has.')), sw));
+  }
+
+  async function loadSettings(id) {
+    S.settings.set(id, S.settings.get(id) || null); // asked: once per view of it
+    try {
+      S.settings.set(id, await background(id === (S.server && S.server.id) ? '' : id, machineAPI(id) + 'settings'));
+    } catch (e) {
+      if (e.status !== 404 && !S.settings.get(id)) S.settings.delete(id);
+      return;
+    }
+    if (U.view === 'devices') renderDevices();
+  }
+
   async function postUpdate(m, id, body, el) {
-    const base = id === (S.server && S.server.id) ? '/api/' : `/api/hosts/${encodeURIComponent(id)}/`;
     el.disabled = true;
     if (body.install || body.check) el.lastChild.textContent = body.install ? 'Updating…' : 'Checking…';
     try {
-      const r = await api('POST', base + 'update', body);
+      const r = await api('POST', machineAPI(id) + 'update', body);
       S.update.set(id, r.update);
       if ((body.install || body.check) && r.update.error) toast(`Could not ${body.install ? 'update' : 'check'} ${m.name}: ${r.update.error}`, 'error');
       else if (body.install && r.update.installed) toast(`${m.name} restarts on ${r.update.installed} once no agent is working`);
@@ -12509,7 +12548,7 @@
     const self = S.server && S.server.id;
     const ids = S.peers.filter((p) => p.id).map((p) => p.id);
     if (self && !ids.includes(self)) ids.push(self);
-    for (const m of [S.usage, S.host, S.update]) for (const id of [...m.keys()]) if (!ids.includes(id)) m.delete(id);
+    for (const m of [S.usage, S.host, S.update, S.settings]) for (const id of [...m.keys()]) if (!ids.includes(id)) m.delete(id);
     await Promise.all(ids.map((id) => {
       const ask = (what) => (id === self ? background('', '/api/' + what) : background(id, `/api/hosts/${encodeURIComponent(id)}/${what}`));
       // Not joined: nothing to show. Unreachable: keep the last answer.
@@ -12528,7 +12567,10 @@
     }));
     usageBusy = false;
     renderSideFoot();
-    if (U.view === 'devices') renderDevices();
+    if (U.view === 'devices') {
+      for (const id of S.settings.keys()) loadSettings(id);
+      renderDevices();
+    }
     if (chat.open && C.comp) C.comp.update();
     repaintUsage();
     if (split.pane) split.pane.usage();
@@ -12999,6 +13041,7 @@
       S.usage.clear();
       S.host.clear();
       S.update.clear();
+      S.settings.clear();
       S.peerRoots.clear();
       S.peerWork.clear();
       stopDictation(true);

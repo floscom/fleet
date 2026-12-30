@@ -44,6 +44,8 @@ type fakeSource struct {
 	// workDir is WorkDir; SetWorkDir sets it unless workErr.
 	workDir string
 	workErr error
+	// noPull is pull_on_start turned off.
+	noPull bool
 
 	// Messages from other machines received, unless receiveErr, and the
 	// states told about messages sent (only "m-here" is known).
@@ -176,6 +178,15 @@ func (s *fakeSource) CloneRepo(_ context.Context, req *fleetv1.CloneRepoRequest)
 		path = "/home/flo/" + req.Repo[strings.LastIndex(req.Repo, "/")+1:]
 	}
 	return &fleetv1.CloneRepoResponse{Root: &fleetv1.Root{Name: path[strings.LastIndex(path, "/")+1:], Path: path, Trust: req.Trust}}, nil
+}
+
+func (s *fakeSource) Settings(req *fleetv1.SettingsRequest) (*fleetv1.Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.PullOnStart != nil {
+		s.noPull = !req.GetPullOnStart()
+	}
+	return &fleetv1.Settings{PullOnStart: !s.noPull}, nil
 }
 
 func (s *fakeSource) SetWorkDir(path string) (string, error) {

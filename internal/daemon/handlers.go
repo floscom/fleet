@@ -111,6 +111,12 @@ func (c *conn) dispatch(id uint64, m *fleetv1.ClientMessage) error {
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_ListAdapters{ListAdapters: d.listAdapters(c.ctx)}})
 	case *fleetv1.ClientMessage_ListRoots:
 		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_ListRoots{ListRoots: &fleetv1.ListRootsResponse{Roots: d.roots(), WorkDir: d.workDir()}}})
+	case *fleetv1.ClientMessage_Settings:
+		s, err := d.editSettings(msg.Settings)
+		if err != nil {
+			return err
+		}
+		return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Settings{Settings: &fleetv1.SettingsResponse{Settings: s}}})
 	case *fleetv1.ClientMessage_SetWorkDir:
 		w, err := d.setWorkDir(msg.SetWorkDir.GetPath())
 		if err != nil {

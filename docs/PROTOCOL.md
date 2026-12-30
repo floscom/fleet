@@ -726,6 +726,11 @@ No errors.
   `Event.roots_changed`.
 - Errors: `NOT_FOUND` (no such root).
 
+**`SettingsRequest{pull_on_start?}` → `SettingsResponse{settings}`**: the
+daemon's settings (`Settings`), after changing the ones that are set in the
+request; they are kept in `config.toml`. `pull_on_start`: an agent that
+starts on a branch behind its remote is asked to pull first.
+
 **`SetWorkDirRequest{path}` → `SetWorkDirResponse{work_dir}`**
 
 - The work folder is where the projects live on the daemon host: pickers

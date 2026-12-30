@@ -105,6 +105,10 @@ func (s *webSource) HostStats(ctx context.Context) *fleetv1.HostStats {
 	return s.d.hostStats(ctx)
 }
 
+func (s *webSource) Settings(req *fleetv1.SettingsRequest) (*fleetv1.Settings, error) {
+	return s.d.editSettings(req)
+}
+
 func (s *webSource) Update(ctx context.Context, req *fleetv1.UpdateRequest) (*fleetv1.UpdateStatus, error) {
 	return s.d.handleUpdate(ctx, req)
 }

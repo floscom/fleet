@@ -59,6 +59,14 @@ func (c *Client) SetWorkDir(ctx context.Context, path string) (string, error) {
 	return r.GetWorkDir(), err
 }
 
+// Settings changes the daemon's settings that are set in req and returns
+// them all (fleetv1.SettingsRequest).
+func (c *Client) Settings(ctx context.Context, req *fleetv1.SettingsRequest) (*fleetv1.Settings, error) {
+	r, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_Settings{Settings: req}},
+		(*fleetv1.ServerMessage).GetSettings)
+	return r.GetSettings(), err
+}
+
 // ListRepos lists GitHub repositories the daemon host's gh sees: the
 // account's own for an empty query, else a search (fleetv1.ListReposRequest).
 func (c *Client) ListRepos(ctx context.Context, query string) (*fleetv1.ListReposResponse, error) {

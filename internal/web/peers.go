@@ -239,14 +239,14 @@ func forwardable(method, rest string) bool {
 	switch method {
 	case http.MethodGet:
 		switch rest {
-		case "session", "fs", "adapters", "usage", "tokens", "host", "update", "roots", "repos", "agents", "workflows":
+		case "session", "fs", "adapters", "usage", "tokens", "host", "update", "settings", "roots", "repos", "agents", "workflows":
 			return true
 		}
 		return agentRoute(rest, "chat", "screen", "permissions", "workflows", "image", "media", "files", "file", "raw", "dir", "pull") || workflowChatRoute(rest, "chat", "image")
 	case http.MethodPost:
 		return rest == "fs" || rest == "roots" || rest == "repos/clone" || rest == "agents" || rest == "uploads" || rest == "update" || rest == "pulls/refresh" || rest == "transcribe" || agentRoute(rest, "input", "interrupt", "answer", "permit", "model", "note", "snooze", "pin", "queue", "secrets", "stop", "merge", "git", "send", "resume")
 	case http.MethodPut, http.MethodDelete:
-		if method == http.MethodPut && rest == "workdir" {
+		if method == http.MethodPut && (rest == "workdir" || rest == "settings") {
 			return true
 		}
 		return oneSegment(strings.CutPrefix(rest, "roots/"))

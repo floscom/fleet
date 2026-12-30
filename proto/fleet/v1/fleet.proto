@@ -55,6 +55,7 @@ message ClientMessage {
     GetHostStatsRequest get_host_stats = 26;
     UpdateRequest update = 27;
     SetWorkDirRequest set_work_dir = 28;
+    SettingsRequest settings = 29;
 
     // GitHub repositories to start a project from
     ListReposRequest list_repos = 80;
@@ -128,6 +129,7 @@ message ServerMessage {
     GetHostStatsResponse get_host_stats = 26;
     UpdateResponse update = 27;
     SetWorkDirResponse set_work_dir = 28;
+    SettingsResponse settings = 29;
 
     ListReposResponse list_repos = 80;
     CloneRepoResponse clone_repo = 81;
@@ -480,6 +482,23 @@ message SetWorkDirRequest {
 message SetWorkDirResponse {
   // Absolute: the home directory when none is set.
   string work_dir = 1;
+}
+
+// Reads the daemon's settings, after changing those that are set here
+// (kept in config.toml).
+message SettingsRequest {
+  // See Settings.pull_on_start.
+  optional bool pull_on_start = 1;
+}
+message SettingsResponse {
+  Settings settings = 1;
+}
+
+message Settings {
+  // Before an agent starts in a git checkout the daemon fetches, and when
+  // its branch is behind the remote, the first prompt asks the agent to
+  // pull before anything else. Default true.
+  bool pull_on_start = 1;
 }
 
 // Lists sub-directories of a directory inside a root. Files are omitted.

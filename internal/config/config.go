@@ -67,6 +67,9 @@ type Config struct {
 	// AutoUpdate installs new fleet releases and restarts the daemon on
 	// them once no agent works. Default true.
 	AutoUpdate *bool `toml:"auto_update,omitempty"`
+	// PullOnStart: an agent starting on a branch that is behind its remote
+	// is asked to pull first. Default true.
+	PullOnStart *bool `toml:"pull_on_start,omitempty"`
 	// TmuxSocket is the tmux -L socket name. Default: DefaultTmuxSocket.
 	TmuxSocket string `toml:"tmux_socket"`
 	// DefaultIsolation: "worktree" (default; falls back to pinned outside git) or "pinned".
@@ -363,6 +366,9 @@ func (c Config) StayAwakeOn() bool { return c.StayAwake == nil || *c.StayAwake }
 
 // AutoUpdateOn reports the effective auto_update setting.
 func (c Config) AutoUpdateOn() bool { return c.AutoUpdate == nil || *c.AutoUpdate }
+
+// PullOnStartOn reports the effective pull_on_start setting.
+func (c Config) PullOnStartOn() bool { return c.PullOnStart == nil || *c.PullOnStart }
 
 // WorkDirOrHome returns the work folder (WorkDir with "~" expanded,
 // symlink-resolved), or the home directory when none is set or it is not

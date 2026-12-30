@@ -339,6 +339,13 @@ func (m *manager) launch(ctx context.Context, ad adapter.Adapter, a agentRec, re
 		// A sandboxed agent cannot reach the daemon to send messages.
 		instructions = strings.TrimSpace(instructions + "\n\n" + busNote(a.Name, m.d.board != nil && m.d.board.Keeper().ID != ""))
 	}
+	if cfg.PullOnStartOn() && caps.InitialPrompt && a.Isolation != isoClone {
+		from := ""
+		if a.Isolation == isoWorktree {
+			from = repo
+		}
+		prompt, instructions = withPull(m.pullLine(ctx, a, res.cwd, from), prompt, instructions, caps.Instructions)
+	}
 	if text := secretText(req.GetSecrets(), secrets); text != "" {
 		// With the message, as when shared later; the system prompt only
 		// when there is none (the agent would answer a prompt of secrets).

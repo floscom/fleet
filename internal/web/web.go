@@ -100,6 +100,9 @@ type Source interface {
 	// SetWorkDir sets the work folder ("" for the home directory) and
 	// returns it. Errors meant for the user are *Error.
 	SetWorkDir(path string) (string, error)
+	// Settings changes the daemon's settings that are set in req and
+	// returns them all (fleetv1.SettingsRequest).
+	Settings(req *fleetv1.SettingsRequest) (*fleetv1.Settings, error)
 	// ListRepos lists GitHub repositories to start a project from: the
 	// account's own when query is "", else a search
 	// (fleetv1.ListReposRequest). Errors meant for the user are *Error.

@@ -198,6 +198,7 @@ paired at or its Tailscale one.
 | `fleet update [--check] [--auto on\|off]` | Install the newest release now (the daemon restarts on it once no agent works), only check for one, or turn automatic updates on or off. With `-H`, a paired server's daemon; without a running daemon, this binary. |
 | `fleet roots` / `roots add <path> [--name N] [--adapters a,b] [--trust]` / `roots rm <name>` | Manage the folders agents may run in. `--trust`: see [Folder trust](#folder-trust). |
 | `fleet workdir [path]` / `workdir --home` | Show or set the machine's work folder, where the projects live: the dashboard's folder pickers open there and new folders go there. Without one it is the home folder. It is not a root. |
+| `fleet settings [pull-on-start on\|off]` | Show or change the daemon's settings. `pull-on-start` (default on): see [Starting on the newest commits](#starting-on-the-newest-commits). |
 | `fleet repos [query]` | The GitHub repositories the machine's `gh` sees (owned, collaborated on, through organizations), most recently pushed first, and where each is already cloned; with a query, a GitHub search. |
 | `fleet roots clone <owner/repo\|url> [path] [--trust] [--adapters a,b]` | Clone a GitHub repository with the machine's `gh` into its work folder (or `path`) and add it as a root, ready to start agents in. A folder that already is a clone of it is reused. |
 | `fleet browse [root[/path]] [-a]` | List folders inside a root, marking git repos and running agents. |
@@ -275,6 +276,24 @@ with the daemon's own git credentials into `~/.fleet/clones/<name>`, then
 checking out `--branch` (the remote branch if it exists, else a new one,
 default `fleet/<name>`). `fleet kill --rm-worktree` deletes the clone too,
 unless it has uncommitted or unpushed work.
+
+### Starting on the newest commits
+
+Before an agent starts in a git checkout, the daemon fetches (it waits at
+most 8 seconds, and not at all if the last fetch is under 20 seconds old).
+If the branch is behind its remote, the first prompt gets one more line that
+asks the agent to run `git pull --ff-only` before anything else; without a
+prompt, that line is the first one. Git refuses when the branch has diverged
+or uncommitted changes are in the way: then the agent leaves the checkout as
+it is and tells you.
+
+- A new worktree counts as behind when the branch it was made from is.
+- Nothing is added when there is nothing to pull, on a branch without an
+  upstream that has commits of its own, in fresh clones and shells, and while
+  another agent works in the same checkout.
+- It is a setting of each machine, on by default: *Pull before starting* on
+  its card in Devices, `fleet settings pull-on-start off`, or
+  `pull_on_start = false` in `config.toml`.
 
 ### Messages between agents
 
@@ -510,6 +529,11 @@ stay_awake = true
 # Install new fleet releases and restart on them once no agent works (see
 # "Install"). Default true. `fleet update --auto off|on` sets it at runtime.
 auto_update = true
+
+# Ask an agent that starts on a branch behind its remote to pull first (see
+# "Starting on the newest commits"). Default true.
+# `fleet settings pull-on-start off|on` sets it at runtime.
+pull_on_start = true
 
 # tmux -L socket name. Default "fleet" for ~/.fleet, and
 # "fleet-<hash of FLEET_HOME>" for any other FLEET_HOME.
@@ -801,6 +825,9 @@ from the link; the same key unlocks every machine in the fleet, no
   agents already running. *Work folder* › *Change* picks where a machine's
   projects live, when that is not the home folder: the pickers open there
   and new folders go there.
+- **Pull before starting** — a switch on each machine's card: a session that
+  starts on a branch behind its remote is asked to pull first (see
+  [Starting on the newest commits](#starting-on-the-newest-commits)).
 - **Run sessions** — start Claude Code, Codex, Gemini CLI or a shell, chat with it,
   answer it, type into it and archive it, on this machine or any other in
   the fleet (see [Sessions in the browser](#sessions-in-the-browser)).
