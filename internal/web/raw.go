@@ -86,6 +86,15 @@ func (s *Server) apiRaw(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", rawType(typeOf(f.Name(), head), isText(head, fi.Size() > int64(n))))
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filepath.Base(f.Name())}))
 	h.Set("Cache-Control", "private, no-cache")
+	// Gzipped only on its way to another daemon, which unpacks it again. A
+	// part of the file (a video) goes as it is.
+	if isPeerRequest(r) && r.Header.Get("Range") == "" && acceptsGzip(r) && gzipPays(f, fi.Size()) {
+		h.Set("Content-Encoding", "gzip")
+		h.Set(rawSizeHeader, strconv.FormatInt(fi.Size(), 10))
+		zw := &gzipResponse{ResponseWriter: w}
+		defer zw.Close()
+		w = zw
+	}
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
@@ -120,6 +129,9 @@ func (s *Server) relayRaw(w http.ResponseWriter, r *http.Request, p Peer, key, u
 		if v := resp.Header.Get(k); v != "" {
 			h.Set(k, v)
 		}
+	}
+	if size := resp.Header.Get(rawSizeHeader); resp.Uncompressed && size != "" {
+		h.Set("Content-Length", size) // came gzipped, unpacked by the client
 	}
 	if typ := resp.Header.Get("Content-Type"); typ != "" {
 		h.Set("Content-Type", rawType(typ, strings.HasPrefix(typ, "text/plain")))

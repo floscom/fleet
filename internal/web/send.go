@@ -30,6 +30,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -159,6 +160,11 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, p string, peer
 		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
+	if fi.Size() > maxUpload {
+		// Refused there too, but gzipped only once that much arrived.
+		writeError(w, http.StatusRequestEntityTooLarge, "file too large (at most "+strconv.Itoa(maxUpload>>30)+" GiB)")
+		return
+	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		s.writeSourceError(w, err)
@@ -179,8 +185,7 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, p string, peer
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), uploadTimeout)
 	defer cancel()
-	body := outBody{r: f, size: fi.Size(), sum: h.Sum(nil), stream: true}
-	status, reply, err := s.forwardBody(ctx, peer, key, http.MethodPost, uri, body)
+	status, reply, err := s.forwardBody(ctx, peer, key, http.MethodPost, uri, fileBody(f, fi.Size(), h.Sum(nil)))
 	switch {
 	case errors.Is(err, errNotJoined) || status == http.StatusUnauthorized:
 		writeJSON(w, http.StatusForbidden, map[string]any{

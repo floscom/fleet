@@ -160,7 +160,8 @@ func (s *Server) apiNonce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "too many requests")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"nonce": nonce})
+	// accept: uploads may come gzipped (compress.go).
+	writeJSON(w, http.StatusOK, map[string]string{"nonce": nonce, "accept": "gzip"})
 }
 
 // isPeerRequest reports whether r claims to be signed with the fleet key.
@@ -191,6 +192,9 @@ func (s *Server) peerAuthed(r *http.Request) bool {
 		sum, err = hex.DecodeString(r.Header.Get(bodyHashHeader))
 		if err != nil || len(sum) != sha256.Size {
 			return false
+		}
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			r.Body = &gunzipBody{ReadCloser: r.Body} // sum is the file's own
 		}
 		r.Body = newCheckedBody(r.Body, sum)
 	} else {
@@ -352,7 +356,7 @@ func (s *Server) apiHost(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.Remove(f.Name())
 		defer f.Close()
-		out = outBody{r: f, size: n, sum: sum, stream: true}
+		out = fileBody(f, n, sum)
 	} else {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit(r.URL.Path)))
 		if err != nil {
@@ -415,6 +419,14 @@ type outBody struct {
 	// stream sends sum ahead in bodyHashHeader (an upload, which the
 	// target does not buffer) and lifts peerHTTP's overall time limit.
 	stream bool
+	// squeeze gzips the body on its way, if the target takes that; size
+	// and sum stay those of the plain body.
+	squeeze bool
+}
+
+// fileBody streams f, of size bytes with SHA-256 sum.
+func fileBody(f *os.File, size int64, sum []byte) outBody {
+	return outBody{r: f, size: size, sum: sum, stream: true, squeeze: gzipPays(f, size)}
 }
 
 func bufferedBody(body []byte) outBody {
@@ -463,7 +475,7 @@ func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri strin
 	var lastErr error
 	for _, a := range p.Addrs {
 		base := "http://" + net.JoinHostPort(a, strconv.Itoa(p.WebPort))
-		nonce, err := s.peerNonce(ctx, base)
+		nonce, takesGzip, err := s.peerNonce(ctx, base)
 		if err != nil {
 			if errors.Is(err, errNotJoined) || ctx.Err() != nil {
 				return nil, err
@@ -478,6 +490,12 @@ func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri strin
 		req.ContentLength = body.size
 		if body.size == 0 {
 			req.Body = http.NoBody
+		}
+		if body.squeeze && takesGzip {
+			// Up to size: a log may have grown since it was hashed.
+			req.Body = gzipped(io.LimitReader(body.r, body.size))
+			req.ContentLength = -1
+			req.Header.Set("Content-Encoding", "gzip")
 		}
 		for k, v := range extra {
 			req.Header[k] = v
@@ -510,30 +528,31 @@ func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri strin
 	return nil, fmt.Errorf("%w: %w", errUnreachable, lastErr)
 }
 
-// peerNonce gets a nonce from the dashboard at base. A daemon without a
-// fleet key, or older than fleet keys, gives errNotJoined.
-func (s *Server) peerNonce(ctx context.Context, base string) (string, error) {
+// peerNonce gets a nonce from the dashboard at base, and whether it takes
+// uploads gzipped. A daemon without a fleet key, or older than fleet keys,
+// gives errNotJoined.
+func (s *Server) peerNonce(ctx context.Context, base string) (nonce string, takesGzip bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/nonce", nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	resp, err := s.peerHTTP.Do(req)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusUnauthorized:
-		return "", errNotJoined
+		return "", false, errNotJoined
 	default:
-		return "", fmt.Errorf("nonce: status %d", resp.StatusCode)
+		return "", false, fmt.Errorf("nonce: status %d", resp.StatusCode)
 	}
-	var v struct{ Nonce string }
+	var v struct{ Nonce, Accept string }
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&v); err != nil || v.Nonce == "" {
-		return "", errors.New("nonce: bad reply")
+		return "", false, errors.New("nonce: bad reply")
 	}
-	return v.Nonce, nil
+	return v.Nonce, v.Accept == "gzip", nil
 }
 
 // newPeerClient is the HTTP client for other daemons' dashboards: no

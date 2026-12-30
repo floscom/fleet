@@ -11,7 +11,8 @@ package web
 //
 // Forwarded to other fleets like the rest of /api/ (see peers.go), but
 // streamed: the body is spooled to disk to sign it, and the target checks
-// it against the signed hash (bodyHashHeader) as it reads.
+// it against the signed hash (bodyHashHeader) as it reads. It goes there
+// gzipped if that pays (compress.go).
 
 import (
 	"bytes"
