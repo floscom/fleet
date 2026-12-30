@@ -697,7 +697,39 @@ func (s *Store) status() (*fleetv1.BoardStatus, error) {
 			th.Text = Title(th.Text)
 		}
 	}
-	return st, nil
+	st.Coordinators, err = s.coordinators()
+	return st, err
+}
+
+// coordinating is how long an agent counts as a coordinator after the last
+// task it made for others was finished.
+const coordinating = 24 * time.Hour
+
+// coordinators are the agents that made tasks others do: not those they
+// hold, or kept for, themselves.
+func (s *Store) coordinators() ([]*fleetv1.BoardCoordinator, error) {
+	rows, err := s.db.Query(`
+SELECT m.author_agent, coalesce(json_extract(m.author, '$.machineId'), '') AS machine,
+	sum(t.state IN ('waiting', 'ready', 'claimed', 'blocked')) AS open,
+	sum(t.state NOT IN ('waiting', 'ready', 'claimed', 'blocked')) AS finished
+FROM tasks t JOIN messages m ON m.id = t.id JOIN projects p ON p.name = m.project
+WHERE p.archived = 0 AND m.author_agent <> ''
+	AND (t.state IN ('waiting', 'ready', 'claimed', 'blocked') OR t.done_at > ?)
+	AND coalesce(json_extract(nullif(t.holder, ''), '$.agentId'), json_extract(nullif(t.assignee, ''), '$.agentId'), '') <> m.author_agent
+GROUP BY m.author_agent, machine ORDER BY open DESC, finished DESC, m.author_agent`, s.now().Add(-coordinating).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*fleetv1.BoardCoordinator
+	for rows.Next() {
+		c := &fleetv1.BoardCoordinator{}
+		if err := rows.Scan(&c.AgentId, &c.MachineId, &c.Open, &c.Finished); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) count(into map[string]uint32) error {

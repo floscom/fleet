@@ -663,6 +663,9 @@ func (b *boardNode) show(st *fleetv1.BoardStatus, msg string) {
 		}
 		v.Asks = append(v.Asks, ask)
 	}
+	for _, c := range st.GetCoordinators() {
+		v.Coordinators = append(v.Coordinators, web.BoardCoordinator{MachineID: c.GetMachineId(), AgentID: c.GetAgentId(), Open: c.GetOpen(), Finished: c.GetFinished()})
+	}
 	w.SetBoard(v)
 }
 

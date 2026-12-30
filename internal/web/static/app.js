@@ -534,6 +534,22 @@
   // the list while it shows, though it is read now.
   let attnKeep = '';
 
+  // -------------------------------------------------------- coordinators
+
+  // coordinates says what session a of host has others do: how many tasks
+  // it made on the board are open, and how many were finished in the last
+  // day. null for one that has no task done by others, and an ended one.
+  function coordinates({ a, host }) {
+    if (isFinished(a)) return null;
+    return ((S.board && S.board.coordinators) || []).find((c) => c.agentId === a.id && boardHost(c.machineId) === host) || null;
+  }
+  const coordSig = (x) => {
+    const c = coordinates(x);
+    return c ? c.open + '/' + c.finished : '';
+  };
+  const coordTitle = (c) => 'Made tasks on the board that others do: ' + [c.open ? `${c.open} open` : '', c.finished ? `${c.finished} finished in the last day` : ''].filter(Boolean).join(', ');
+  const coordKids = (c) => [icon('coordinator'), 'Coordinator ', h('span', 'co-n', c.open ? `${c.open} open` : 'all done')];
+
   // ---------------------------------------------------------------- theme
 
   const THEME_COLORS = { light: '#f4f4f4', dark: '#121212' }; // --bg-side
@@ -1388,14 +1404,15 @@
   const QF = [
     { k: 'attn', label: 'Attention', title: 'Attention needed: asks you something, has an answer you have not read, or is stuck', none: 'No session needs your attention.',
       is: (x) => !!attention(x) || agentKey(x.host, x.a.id) === attnKeep },
+    { k: 'coord', label: 'Coordinators', title: 'Made tasks on the board that other agents do', none: 'No session coordinates others.', is: (x) => !!coordinates(x) },
     { k: 'working', label: 'Working', none: 'No session is working.', is: inStates('working', 'starting', 'running') },
     { k: 'limit', label: 'Usage limit', none: 'No session waits out a usage limit.', is: inStates('limit') },
     { k: 'ready', label: 'Ready', none: 'No session is ready.', is: inStates('idle', 'unspecified') },
   ];
 
   // renderQuickFilter fills the bar above the sessions once more than one
-  // runs: All, Attention, and each state a session is in, with how many
-  // are, and the machine chip once the fleet has more than one machine.
+  // runs: All, Attention, those that coordinate others and each state a
+  // session is in, with how many are, and the machine chip once the fleet has more than one machine.
   // found are the running sessions the search lets through, without the
   // snoozed ones; total counts all that run.
   function renderQuickFilter(found, total) {
@@ -1412,6 +1429,7 @@
     const pick = (k) => {
       U.qf = U.qf === k ? 'all' : k;
       renderSideList();
+      box.querySelector(`[data-k="${k}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       $('side-list').scrollTop = 0;
     };
     const chip = (k, text, n, title) => h('button', { type: 'button', class: 'qf-chip' + (k !== 'all' ? ' qf-' + k : '') + (n ? '' : ' none'), 'data-k': k, title, 'aria-pressed': String(U.qf === k), onclick: () => pick(k) },
@@ -1694,11 +1712,11 @@
   const taskLabel = (t) => t.key + ((t.keys || []).length > 1 ? ` +${t.keys.length - 1}` : '');
   const taskTitle = (t) => ((t.keys || []).length > 1 ? t.keys.join(', ') + '\n' : '') + (t.title ? `${t.key}: ${t.title}` : t.key);
 
-  function rowChips(a) {
+  function rowChips(a, coord) {
     const prs = a.pullRequests || [];
     const open = prs.filter(prOpen);
     const shown = (open.length ? open : prs.slice(-1)).slice(-2);
-    const chips = [a.task ? taskChip(a.task) : null, ...shown.map(prChip)].filter(Boolean);
+    const chips = [coord ? h('span', { class: 'chip coord', title: coordTitle(coord) }, coordKids(coord)) : null, a.task ? taskChip(a.task) : null, ...shown.map(prChip)].filter(Boolean);
     return chips.length ? h('div', 'row-chips', chips) : null;
   }
 
@@ -1710,7 +1728,7 @@
 
   function sessionRow(x, tags) {
     const key = agentKey(x.host, x.a.id);
-    const sig = [x.a, tags, U.view === 'chat' && U.key === key, splitShows(key), isUnread(x.host, x.a), isSnoozed(x.a), S.workflows.get(key),
+    const sig = [x.a, tags, U.view === 'chat' && U.key === key, splitShows(key), isUnread(x.host, x.a), isSnoozed(x.a), S.workflows.get(key), coordSig(x),
       U.groupBy, S.server, S.peers, S.labels, S.groups, admin, new Date().getDate()];
     const had = ROWS.get(key);
     const open = !!had && !!swipe.open && swipe.open.parentElement === had.li;
@@ -1732,8 +1750,9 @@
     const done = isFinished(a);
     const unread = isUnread(host, a);
     const k = stateKey(a);
+    const coord = coordinates({ a, host });
     const row = h('a', {
-      class: 'row' + (unread ? ' unread' : '') + (done ? ' done' : '') + (beside ? ' beside' : ''),
+      class: 'row' + (unread ? ' unread' : '') + (done ? ' done' : '') + (beside ? ' beside' : '') + (coord ? ' coord' : ''),
       href: keyHash(key),
       'aria-current': cur ? 'page' : null,
       'data-key': key,
@@ -1744,7 +1763,7 @@
       h('div', 'row-top', h('span', 'row-name', label(a)), beside ? icon('split', 'i-sm row-beside') : null, relTime(a.updatedAtMs, 'row-time')),
       h('div', 'row-sub', subLine(a, host, tags), unread ? h('span', 'unread-dot') : null),
       a.note ? h('div', 'row-note', icon('note'), h('span', null, a.note)) : null,
-      rowChips(a),
+      rowChips(a, coord),
       h('span', 'sr-only', [k === 'working' ? 'working' : '', unread ? 'new reply' : '', beside ? 'open in the split view' : ''].filter(Boolean).join(', '))));
     const li = h('li', 'row-wrap', row);
     if (admin) {
@@ -3695,12 +3714,14 @@
   const BOARD_DONE_MAX = 100; // finished tasks read; more to filter them
   const BOARD_DONE_FILTER_MAX = 500;
   const BOARD_WAIT_MS = 700; // between two reads while the board keeps changing
+  const BOARD_ALL = { project: '', at: '', by: '' }; // no filter
   const BD = {
     lists: null, // {tasks, talk, projects} as read last
     done: null, // the finished tasks, once their section was opened
     doneOpen: false,
     project: load('fleet.boardProject', ''), // the filter: the project shown, '' all,
-    at: load('fleet.boardAt', ''), // and the machine: its server id, 'none' for unassigned tasks, '' all
+    at: load('fleet.boardAt', ''), // the machine: its server id, 'none' for unassigned tasks, '' all,
+    by: load('fleet.boardBy', ''), // and who made it (boardBy), '' anyone
     error: '', // why the lists could not be read
     rev: -1, // the board's revision they were read at
     loading: false,
@@ -3819,7 +3840,7 @@
           list('KIND_TASKS', boardStates(BOARD_OPEN), 500),
           list('KIND_THREADS', [], 200),
           boardOp({ projects: {} }).then((r) => r.projects || []),
-          BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), BD.project || BD.at ? BOARD_DONE_FILTER_MAX : BOARD_DONE_MAX) : null,
+          BD.doneOpen ? list('KIND_TASKS', boardStates(BOARD_DONE), boardFiltered() ? BOARD_DONE_FILTER_MAX : BOARD_DONE_MAX) : null,
           // A keeper from before files knows none.
           boardOp({ file: { action: 'BOARD_FILE_ACTION_LIST' } }).then((r) => r.files || [], () => []),
         ]);
@@ -3862,6 +3883,10 @@
     if (k && k.holder) facts.push(boardWho(k.holder, true));
     else if (k && k.assignee) facts.push(h('span', null, 'for ' + boardTarget(k.assignee)));
     else if (!k) facts.push(h('span', null, 'by ', boardWho(th.author, true)));
+    // The agent that has others do it, unless the filter names it already.
+    if (k && th.author && th.author.agentId && !BD.by && (k.holder || {}).agentId !== th.author.agentId) {
+      facts.push(h('span', { class: 'bd-from', title: 'Made by ' + boardMaker(boardBy(th.author), th.author) }, icon('coordinator'), 'from ' + (th.author.name || th.author.agentId)));
+    }
     if (st === 'waiting' && k.openNeeds) facts.push(h('span', null, 'after ' + k.openNeeds.map((n) => '#' + n).join(', ')));
     if (th.replies) facts.push(h('span', null, plural(th.replies, 'comment')));
     const ask = st === 'blocked' ? h('p', 'bd-ask', k.detail)
@@ -3882,23 +3907,40 @@
     return (a && a.machineId) || 'none';
   }
 
+  // boardBy is the key of who made a task or thread: machine and agent id,
+  // or '@' and the name of a person.
+  const boardBy = (a) => (a ? (a.machineId || '') + '/' + (a.agentId || '@' + (a.name || '')) : '');
+
   // boardShown tells whether th passes the filter: a project (with those
-  // below it, "shop/checkout") and a machine, '' for all.
-  function boardShown(th, project, at) {
-    return (!project || th.project === project || th.project.startsWith(project + '/')) && (!at || boardAt(th) === at);
+  // below it, "shop/checkout"), a machine and who made it, '' for all.
+  function boardShown(th, project, at, by) {
+    return (!project || th.project === project || th.project.startsWith(project + '/')) && (!at || boardAt(th) === at) && (!by || boardBy(th.author) === by);
+  }
+  const boardFiltered = () => !!(BD.project || BD.at || BD.by);
+
+  // boardMaker names who a boardBy key stands for; a is one of its authors.
+  function boardMaker(by, a) {
+    const [machine, id] = by.split('/');
+    const known = findAgent(boardHost(machine), id);
+    const name = (a && a.name) || (known && known.name) || id.replace(/^@/, '');
+    return name + (id.startsWith('@') ? '@' + boardMachine(machine, a && a.machine) : boardHost(machine) ? ' on ' + boardMachine(machine, a && a.machine) : '');
   }
 
-  // boardFilter sets the filter's project or at and draws the lists with it.
+  // boardFilter sets parts of the filter and draws the lists with it.
   function boardFilter(set) {
+    if (PANE) return PANE.boardFilter(set);
     Object.assign(BD, set);
     save('fleet.boardProject', BD.project);
     save('fleet.boardAt', BD.at);
+    save('fleet.boardBy', BD.by);
+    if (U.view !== 'board') return; // it is read when it opens
     if (BD.doneOpen && BD.done && BD.done.length >= BOARD_DONE_MAX) loadBoard();
     renderBoard();
   }
 
-  // boardFilters are the choices of project and machine, each with how many
-  // open tasks it leaves beside the other one.
+  // boardFilters are the choices of project, machine and maker, each with
+  // how many open tasks it leaves beside the others. The makers are those
+  // who made tasks, the one with the most open ones first.
   function boardFilters(L) {
     const all = [...L.tasks, ...L.talk, ...(BD.done || [])];
     const names = L.projects.map((p) => p.name);
@@ -3911,19 +3953,25 @@
     }
     // The one chosen stays, also once it has nothing left.
     if (BD.at && BD.at !== 'none' && !machines.has(BD.at)) machines.set(BD.at, boardMachine(BD.at, ''));
-    const count = (project, at) => {
-      const n = L.tasks.filter((th) => boardShown(th, project, at)).length;
+    const makers = new Map();
+    for (const th of all) if (th.task && th.author) makers.set(boardBy(th.author), th.author);
+    if (BD.by && !makers.has(BD.by)) makers.set(BD.by, null);
+    const left = (project, at, by) => L.tasks.filter((th) => boardShown(th, project, at, by)).length;
+    const count = (...f) => {
+      const n = left(...f);
       return n ? ` (${n})` : '';
     };
+    const byOpen = [...makers].map(([k, a]) => [k, boardMaker(k, a), left(BD.project, BD.at, k)]).sort((x, y) => y[2] - x[2] || x[1].localeCompare(y[1]));
     const pick = (key, what, all, opts) => h('select', {
       class: 'select prv-repo bd-pick' + (BD[key] ? ' on' : ''), 'aria-label': what, 'data-focus': 'pick-' + key,
       onchange: (ev) => boardFilter({ [key]: ev.target.value }),
     }, h('option', { value: '', selected: !BD[key] }, all), opts.map(([v, text]) => h('option', { value: v, selected: v === BD[key] }, text)));
     const byName = [...machines].sort((x, y) => x[1].localeCompare(y[1]));
     return [
-      names.length ? pick('project', 'Project', 'All projects', names.map((n) => [n, n + count(n, BD.at)])) : null,
-      all.length || BD.at ? pick('at', 'Machine', 'All machines', [...byName, ['none', 'Unassigned']].map(([id, n]) => [id, n + count(BD.project, id)])) : null,
-      BD.project || BD.at ? h('button', { type: 'button', class: 'btn ghost bd-clear', 'data-focus': 'clear', onclick: () => boardFilter({ project: '', at: '' }) }, 'Clear') : null,
+      names.length ? pick('project', 'Project', 'All projects', names.map((n) => [n, n + count(n, BD.at, BD.by)])) : null,
+      all.length || BD.at ? pick('at', 'Machine', 'All machines', [...byName, ['none', 'Unassigned']].map(([id, n]) => [id, n + count(BD.project, id, BD.by)])) : null,
+      makers.size ? pick('by', 'Made by', 'Made by anyone', byOpen.map(([k, n, open]) => [k, n + (open ? ` (${open})` : '')])) : null,
+      boardFiltered() ? h('button', { type: 'button', class: 'btn ghost bd-clear', 'data-focus': 'clear', onclick: () => boardFilter(BOARD_ALL) }, 'Clear') : null,
     ];
   }
 
@@ -3940,8 +3988,8 @@
     const L = BD.lists;
     const { open, asks } = boardOpen();
     const picks = kept && L ? boardFilters(L) : [];
-    const filtered = !!(BD.project || BD.at) && kept && L;
-    const shown = (th) => boardShown(th, BD.project, BD.at);
+    const filtered = boardFiltered() && kept && L;
+    const shown = (th) => boardShown(th, BD.project, BD.at, BD.by);
     const sub = [];
     if (kept) {
       if (filtered) sub.push(`${L.tasks.filter(shown).length} of ${plural(L.tasks.length, 'open task')}`);
@@ -3981,7 +4029,7 @@
         const hidden = L.tasks.filter((th) => taskState(th.task) === 'blocked' && !shown(th)).length;
         if (hidden) {
           body.push(h('p', 'bd-hidden', icon('alert'), h('span', null, `${plural(hidden, 'task')} outside this filter ${hidden === 1 ? 'needs' : 'need'} an answer. `,
-            h('button', { type: 'button', class: 'link-btn', 'data-focus': 'show-all', onclick: () => boardFilter({ project: '', at: '' }) }, 'Show all'))));
+            h('button', { type: 'button', class: 'link-btn', 'data-focus': 'show-all', onclick: () => boardFilter(BOARD_ALL) }, 'Show all'))));
         }
         const sec = (cls, title, items, n) => h('section', { class: 'prv-sec ' + cls, 'aria-label': typeof title === 'string' ? title : 'Finished' },
           h('h2', 'sec-title', title, n ? h('span', 'muted', String(n)) : null),
@@ -3995,7 +4043,7 @@
         }
         if (talk.length) body.push(sec('talk', 'Threads', talk, talk.length));
         const inProject = (f) => !BD.project || f.project === BD.project || f.project.startsWith(BD.project + '/');
-        const files = L.files.filter((f) => inProject(f) && (!BD.at || (f.author && f.author.machineId) === BD.at));
+        const files = L.files.filter((f) => inProject(f) && (!BD.at || (f.author && f.author.machineId) === BD.at) && (!BD.by || boardBy(f.author) === BD.by));
         if (files.length || BD.project) {
           body.push(h('section', { class: 'prv-sec files', 'aria-label': 'Files' },
             h('h2', 'sec-title', 'Files', files.length ? h('span', 'muted', String(files.length)) : null),
@@ -4651,6 +4699,11 @@
     if (C.tokens) {
       paintChatTokens();
       meta.push(C.tokens);
+    }
+    const co = coordinates({ a, host: chat.host });
+    if (co) {
+      const by = boardBy({ agentId: a.id, machineId: chat.host || (S.server && S.server.id) });
+      meta.push(h('a', { class: 'chip coord', href: '#/board', title: coordTitle(co) + '. Show them', onclick: () => boardFilter({ ...BOARD_ALL, by }) }, coordKids(co)));
     }
     for (const p of (a.pullRequests || []).filter(prOpen).slice(-2)) meta.push(h('span', 'hide-phone', prChip(p)));
     if (a.task) {
@@ -12592,6 +12645,7 @@
 
   const dirty = new Set();
   let rafPending = false;
+  let coordShown = '[]'; // the coordinators drawn last
   const RENDER = {
     agents: () => {
       meet();
@@ -12605,6 +12659,13 @@
     },
     board: () => {
       renderBoardNav();
+      // Its coordinators are marked in the list and in their chat.
+      const co = JSON.stringify((S.board && S.board.coordinators) || []);
+      if (co !== coordShown) {
+        coordShown = co;
+        renderSideList();
+        if (U.view === 'chat') renderChatHead();
+      }
       if (U.view === 'board') boardChanged();
     },
     peers: () => {
@@ -13675,7 +13736,7 @@
   // fleetPane is what the page in the frame gets from this one.
   if (!PANE) {
     window.fleetPane = {
-      S, hostStates, markSeen, invalidate, go, newIn, toast, openSplit, getToken, lostAdmin, pageKey, lockZoom,
+      S, hostStates, markSeen, invalidate, go, newIn, boardFilter, toast, openSplit, getToken, lostAdmin, pageKey, lockZoom,
       speech: () => speech.hosts,
       ready: (p) => {
         split.pane = p;

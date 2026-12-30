@@ -492,6 +492,12 @@ a.chip.task-link { text-decoration: none; }
 a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .chip.wf { color: var(--violet); background: var(--violet-soft); border-color: transparent; }
 .chip.plain { background: transparent; }
+/* A session that has others do tasks of the board: no color, it is a role
+   and not a state. */
+.chip.coord { color: var(--fg); border-color: var(--line-ctl); font-weight: 600; }
+.chip.coord .co-n { font-weight: 500; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+a.chip.coord { text-decoration: none; }
+@media (hover: hover) { a.chip.coord:hover { border-color: var(--fg); } }
 
 .pill {
   display: inline-flex; align-items: center; gap: 6px;
@@ -745,6 +751,12 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
 .row[aria-current="page"] { background: var(--bg-selected); }
 .row:focus-visible { outline-offset: -2px; border-radius: var(--r-md); }
 .row.done .row-name { color: var(--fg-2); }
+/* One that coordinates others stands out as a card in the list. */
+.row.coord { background: light-dark(#ffffff, #1e1e1e); box-shadow: inset 0 0 0 1px var(--line); }
+.row-wrap:has(> .row.coord) { margin: 2px 0; }
+.row.coord .badge { box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e1e); background-color: light-dark(#ffffff, #1e1e1e); }
+@media (hover: hover) { .row.coord:hover { background: light-dark(#fafafa, #222222); } }
+.row.coord[aria-current="page"] { background: var(--bg-selected); }
 
 .av {
   position: relative; flex: none;
@@ -841,6 +853,7 @@ a.chip.task-link:hover { color: var(--fg); border-color: var(--line-ctl); }
   padding: 2px; border-radius: var(--r-sm);
   background: light-dark(#ededed, #1b1b1b);
 }
+.row-wrap:has(> .row.coord) .row-acts { background: light-dark(#fafafa, #222222); }
 .row-wrap:focus-within .row-acts { display: flex; }
 @media (hover: hover) { .row-wrap:hover .row-acts { display: flex; } }
 .row-wrap:has(.row[aria-current="page"]) .row-acts { background: var(--bg-selected); }
@@ -2849,10 +2862,11 @@ li:first-child > .perm-other { border-top: 0; }
 .bd-who a { color: var(--fg); font-weight: 600; }
 @media (hover: hover) { .bd-who a:hover, .bd-back:hover, .bd-needs a:hover { text-decoration: underline; text-underline-offset: 2px; } }
 .no-chat .field-hint code { white-space: nowrap; }
+.bd-from .i { width: 12px; height: 12px; stroke-width: 2; margin-right: 4px; vertical-align: -1.5px; }
 .bd-code { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 5px; background: var(--bg-surface); color: var(--fg-2); }
 .bd-why { margin-bottom: 12px; }
 
-/* The filter: a project and a machine. What is chosen is marked, so a
+/* The filter: a project, a machine and who made it. What is chosen is marked, so a
    short list explains itself. */
 .select.bd-pick { max-width: 220px; min-width: 0; text-overflow: ellipsis; }
 .select.bd-pick.on { border-color: var(--fg); background: var(--bg-selected); font-weight: 600; }

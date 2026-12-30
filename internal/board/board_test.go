@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -649,4 +650,38 @@ func TestReopenFile(t *testing.T) {
 	if len(st.Machines) != 1 || st.Machines[0].Online || len(st.Machines[0].Roots) != 2 {
 		t.Fatalf("machines: %v", st.Machines)
 	}
+}
+
+func TestCoordinators(t *testing.T) {
+	b := newBench(t)
+	// is checks who coordinates: "agent open/finished", most open first.
+	is := func(want string) {
+		t.Helper()
+		var got []string
+		for _, c := range b.must(flo, &fleetv1.BoardRequest{Op: &fleetv1.BoardRequest_Status{Status: &fleetv1.BoardStatusRequest{}}}).Status.Coordinators {
+			got = append(got, fmt.Sprintf("%s@%s %d/%d", c.AgentId, c.MachineId, c.Open, c.Finished))
+		}
+		if s := strings.Join(got, ", "); s != want {
+			t.Fatalf("coordinators are %q, want %q", s, want)
+		}
+	}
+	b.task(flo, "A person's task")
+	own := b.task(api, "Its own")
+	b.act(api, own, claim, "")
+	kept := b.task(api, "Kept for itself")
+	b.must(api, assignReq(kept, "claude-api-1", nil))
+	is("")
+
+	one, two := b.task(api, "For anyone"), b.task(api, "For another")
+	b.act(other, two, claim, "")
+	b.task(other, "Look at this")
+	is("a1@aaaa1111 2/0, o1@bbbb2222 1/0")
+
+	b.act(other, two, complete, "Done")
+	b.act(web, one, claim, "")
+	b.act(web, one, complete, "Done")
+	is("o1@bbbb2222 1/0, a1@aaaa1111 0/2")
+
+	b.now = b.now.Add(coordinating + time.Minute)
+	is("o1@bbbb2222 1/0")
 }

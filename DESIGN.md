@@ -50,10 +50,11 @@ component), `theme.js` (applies the theme before the first paint) and
   message box of the session that asks.
   Board is the fleet's tasks and threads as plain lists by what each needs
   (needs an answer, in work, ready, waiting, threads; finished folded), no
-  columns to drag: agents move the tasks, people answer and assign. Two
-  selects narrow them to a project and a machine (where a task is worked
-  on, else where it is kept for; or Unassigned), each choice with its open
-  tasks; a question the filter hides is still named above the lists. A row
+  columns to drag: agents move the tasks, people answer and assign. Three
+  selects narrow them to a project, a machine (where a task is worked
+  on, else where it is kept for; or Unassigned) and who made them, each
+  choice with its open tasks; a row names the agent its task is from unless
+  that one does it itself; a question the filter hides is still named above the lists. A row
   is one link to its own page: the question with a field for the answer or
   the result on top, then the text, the thread and a comment field. Its
   link (under Pull requests; on phones a line above the search, once a
@@ -104,7 +105,13 @@ component), `theme.js` (applies the theme before the first paint) and
   as sessions come and go: folder groups first in their order, then
   folders A–Z (by machine: starred, this one, then A–Z); only the
   sessions inside a group go newest first.
-- Quick filter: All and Attention always, then the states in use.
+- Coordinator: a running session that made tasks on the board which others
+  do, while one is open and for a day after the last was finished. Its row
+  is a card in the list, with a chip that says so and counts the open ones;
+  the chip in its chat leads to those tasks. No color and no bold name: it
+  is a role, colors mean states and bold means unread.
+- Quick filter: All and Attention always, then Coordinators and the states
+  in use.
   Attention takes in what goes no further without a person: needs input, a
   finished turn not read, a limit that won't resume, a paused queue. Its
   count is amber above zero. The session opened from it stays listed while

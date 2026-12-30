@@ -577,6 +577,17 @@ type BoardView struct {
 	Tasks map[string]uint32 `json:"tasks"`
 	// Asks are the blocked tasks.
 	Asks []BoardAsk `json:"asks"`
+	// Coordinators are the agents that made tasks others do.
+	Coordinators []BoardCoordinator `json:"coordinators"`
+}
+
+// BoardCoordinator is an agent that made tasks others do: how many of them
+// are open, and how many were finished in the last day.
+type BoardCoordinator struct {
+	MachineID string `json:"machineId"`
+	AgentID   string `json:"agentId"`
+	Open      uint32 `json:"open"`
+	Finished  uint32 `json:"finished"`
 }
 
 // BoardAsk is a task that is blocked on an answer.
@@ -606,6 +617,7 @@ func (s *Server) SetBoard(v BoardView) {
 		v.Tasks = map[string]uint32{}
 	}
 	v.Asks = nonNil(v.Asks)
+	v.Coordinators = nonNil(v.Coordinators)
 	h := s.hub
 	msg := encode("board", "board", v)
 	h.mu.Lock()

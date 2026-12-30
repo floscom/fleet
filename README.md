@@ -934,6 +934,11 @@ listed on top under *Needs you*.
 - **Attention** — this filter above the list keeps the sessions that go no
   further without you: a question or a permission, a finished turn you
   haven't read, a usage limit that won't resume by itself, a paused queue.
+- **Coordinators** — agents that made tasks on [the board](#the-board) which
+  others do are marked in the list, with how many are still open (until a day
+  after the last one is finished), and have a filter beside Attention. The
+  mark in such a session's header opens the board with its tasks; there
+  *Made by* narrows the lists to anyone's.
 - **Pin** — the pin on a row (hover), or *Pin to top* in a chat's **…**
   menu (the way on phones and tablets), lists a session under *Pinned*,
   above all groups, the last pinned first. It stays there on all your

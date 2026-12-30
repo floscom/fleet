@@ -19,16 +19,17 @@ const fn = (head) => {
 
 function dashboard() {
   const context = vm.createContext({
-    Date, S: { server: {}, peers: [], labels: {}, groups: [], workflows: new Map() }, unread: new Set(),
+    Date, S: { server: {}, peers: [], labels: {}, groups: [], workflows: new Map(), board: null }, unread: new Set(),
     hostName: (id) => (id ? 'studio' : 'zerox'), groupOf: () => null,
   });
   const code = ["const isFinished", "const isSnoozed", "const agentKey", "const baseName", "const folderOf", "const TEXTS",
-    "function searchText(", "function matches(", "function attention(", "function palScore("].map(fn).join('\n');
+    "function searchText(", "function matches(", "function attention(", "const boardHost", "function coordinates(", "function palScore("].map(fn).join('\n');
   vm.runInContext(code + '\nconst isUnread = (host, a) => a.state === "idle" && unread.has(agentKey(host, a.id));', context);
   const run = (js, vars) => vm.runInContext(js, Object.assign(context, vars));
   return {
     context,
     why: (a, host = '') => run('attention({ a, host })', { a, host }),
+    leads: (a, host = '') => run('coordinates({ a, host })', { a, host }),
     finds: (a, words, host = '') => run('matches({ a, host }, words)', { a, host, words }),
     score: (a, words) => run('(() => { const t = searchText({ a, host: "" }); return palScore(t.title, t.hay, words); })()', { a, words }),
   };
@@ -54,6 +55,17 @@ test('attention: not while snoozed, and again after', () => {
   const d = dashboard();
   assert.equal(d.why({ id: '1', state: 'needs_input', snoozedUntilMs: Date.now() + 60e3 }), '');
   assert.equal(d.why({ id: '1', state: 'needs_input', snoozedUntilMs: Date.now() - 1 }), 'input');
+});
+
+test('coordinators: running sessions that made tasks others do, by machine', () => {
+  const d = dashboard();
+  assert.equal(d.leads({ id: '1', state: 'idle' }), null, 'no board yet');
+  d.context.S.server = { id: 'here' };
+  d.context.S.board = { coordinators: [{ machineId: 'here', agentId: '1', open: 2, finished: 1 }, { machineId: 'far', agentId: '2', open: 1, finished: 0 }] };
+  assert.equal(d.leads({ id: '1', state: 'idle' }).open, 2);
+  assert.equal(d.leads({ id: '1', state: 'exited' }), null, 'ended');
+  assert.equal(d.leads({ id: '1', state: 'idle' }, 'far'), null, 'the same id on another machine');
+  assert.equal(d.leads({ id: '2', state: 'idle' }, 'far').open, 1);
 });
 
 test('search: every word, anywhere in what describes a session', () => {

@@ -1595,6 +1595,19 @@ message BoardStatus {
   repeated BoardMachine machines = 8;
   // The tasks that wait for a person's or their creator's answer.
   repeated BoardThread blocked = 9;
+  // The agents that coordinate others, most open tasks first.
+  repeated BoardCoordinator coordinators = 10;
+}
+
+// An agent that made tasks others do. It counts as a coordinator while one
+// of them is open, and for a day after the last one was finished.
+message BoardCoordinator {
+  string agent_id = 1;
+  string machine_id = 2;
+  // Of the tasks it made and does not do itself: how many are open, and how
+  // many were finished in the last day.
+  uint32 open = 3;
+  uint32 finished = 4;
 }
 // A machine that takes part in the board: tasks can be assigned to its
 // roots and agents.
