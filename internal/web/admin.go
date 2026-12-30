@@ -162,6 +162,15 @@ type HostStats struct {
 	SwapTotal       uint64     `json:"swapTotal"`
 	SwapUsed        uint64     `json:"swapUsed"`
 	Disks           []HostDisk `json:"disks"`
+	// Link is the last speed test of the machine's internet connection.
+	Link *HostLink `json:"link,omitempty"`
+}
+
+// HostLink is a speed test's result, in bits per second.
+type HostLink struct {
+	TestedAtMs int64   `json:"testedAtMs"`
+	DownBps    float64 `json:"downBps"`
+	UpBps      float64 `json:"upBps"`
 }
 
 // HostDisk is the space of a filesystem; Available is what users other
@@ -181,6 +190,9 @@ func hostStatsOf(h *fleetv1.HostStats) HostStats {
 		MemoryTotal: h.GetMemoryTotal(), MemoryAvailable: h.GetMemoryAvailable(),
 		SwapTotal: h.GetSwapTotal(), SwapUsed: h.GetSwapUsed(),
 		Disks: make([]HostDisk, 0, len(h.GetDisks())),
+	}
+	if l := h.GetLink(); l != nil {
+		out.Link = &HostLink{TestedAtMs: l.GetTestedAtMs(), DownBps: l.GetDownBps(), UpBps: l.GetUpBps()}
 	}
 	for _, d := range h.GetDisks() {
 		out.Disks = append(out.Disks, HostDisk{Mount: d.Mount, Total: d.Total, Used: d.Used, Available: d.Available})

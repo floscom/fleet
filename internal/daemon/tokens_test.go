@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
+	"fleet/internal/pricing"
 )
 
 // tokenAdapter counts lines "use <id> <model> <time ms> <input> <cache read>
@@ -88,7 +90,7 @@ func (e *tokenEnv) count() { e.m.countTokens(context.Background(), tokenScanMax)
 
 func (e *tokenEnv) want(id string, input, cached, output int64) {
 	e.Helper()
-	got, _ := e.m.agentTokens(id)
+	got, _, _ := e.m.agentTokens(id)
 	if want := (adapter.Tokens{Input: input, CacheRead: cached, Output: output}); got != want {
 		e.Fatalf("agent %s used %+v, want %+v", id, got, want)
 	}
@@ -212,4 +214,57 @@ func TestTokenReport(t *testing.T) {
 	if r := e.m.tokenReport(0, now); len(r.ByDay) != 3 || r.Sessions[0].Tokens.New() != 1113 {
 		t.Fatalf("ever %+v", r)
 	}
+}
+
+// TestTokenCosts: the report says what the tokens are worth, and names the
+// models it has no price for.
+func TestTokenCosts(t *testing.T) {
+	e := newTokenEnv(t)
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.Local)
+	e.m.d.prices.read = pricing.Table{AtMs: 1 << 60, Models: map[string]pricing.Rates{
+		"anthropic/claude-x-1": {Input: 1, CacheRead: 2, Output: 10},
+	}}
+	e.agent("a", "a.jsonl", true)
+	e.write("a.jsonl", use("m1", "claude-x-1", now, 1, 2, 3), use("m2", "mystery", now, 100, 0, 0),
+		use("m3", "claude-x-1", now.AddDate(0, 0, -1), 4, 0, 0))
+	e.count()
+
+	r := e.m.tokenReport(7, now)
+	if want := (pricing.Cost{Input: 5, CacheRead: 4, Output: 30}); r.Cost != want {
+		t.Fatalf("cost %+v, want %+v", r.Cost, want)
+	}
+	if len(r.ByDay) != 2 || r.ByDay[0].Cost != 4 || r.ByDay[1].Cost != 35 || r.Sessions[0].Cost != 39 {
+		t.Fatalf("days %+v, sessions %+v", r.ByDay, r.Sessions)
+	}
+	for _, m := range r.ByModel {
+		if want := map[string]float64{"claude-x-1": 39, "mystery": 0}[m.Model]; m.Cost != want {
+			t.Errorf("%s costs %v, want %v", m.Model, m.Cost, want)
+		}
+	}
+	if !slices.Equal(r.Unpriced, []string{"mystery"}) || r.PricesAtMs != 1<<60 {
+		t.Fatalf("unpriced %v at %d", r.Unpriced, r.PricesAtMs)
+	}
+	if _, cost, _ := e.m.agentTokens("a"); cost != 39 {
+		t.Fatalf("the agent's tokens are worth %v", cost)
+	}
+}
+
+// TestTokensRecount: a session counted before more was read from its
+// transcript is counted anew, though it did not change.
+func TestTokensRecount(t *testing.T) {
+	e := newTokenEnv(t)
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.Local)
+	e.agent("a", "a.jsonl", false)
+	e.write("a.jsonl", use("m1", "big", now, 10, 0, 5))
+	e.count()
+	s := e.m.d.tokens.sessions[filepath.Join(e.dir, "a.jsonl")]
+	// As a ledger of before: no version, and other counts.
+	s.V, s.Days = 0, dayTokens{"2026-12-29": {"big": {Input: 1}}}
+	e.m.d.tokens.dirty = true
+	if err := e.m.d.tokens.save(true); err != nil {
+		t.Fatal(err)
+	}
+	e.restart()
+	e.count()
+	e.want("a", 10, 0, 5)
 }

@@ -51,6 +51,12 @@ func (c *claude) TokenLine(line []byte, _ *adapter.TokenScan) (adapter.TokenUse,
 				Output        int64 `json:"output_tokens"`
 				CacheRead     int64 `json:"cache_read_input_tokens"`
 				CacheCreation int64 `json:"cache_creation_input_tokens"`
+				// Of those written, the ones kept for an hour.
+				Lifetimes struct {
+					Hour int64 `json:"ephemeral_1h_input_tokens"`
+				} `json:"cache_creation"`
+				// Speed is "fast" in fast mode, which has its own price.
+				Speed string `json:"speed"`
 			} `json:"usage"`
 		} `json:"message"`
 	}
@@ -58,9 +64,16 @@ func (c *claude) TokenLine(line []byte, _ *adapter.TokenScan) (adapter.TokenUse,
 		return adapter.TokenUse{}, false
 	}
 	u := r.Message.Usage
-	t := adapter.Tokens{Input: u.Input, CacheWrite: u.CacheCreation, CacheRead: u.CacheRead, Output: u.Output}
+	t := adapter.Tokens{
+		Input: u.Input, CacheWrite: u.CacheCreation, CacheWrite1h: min(u.Lifetimes.Hour, u.CacheCreation),
+		CacheRead: u.CacheRead, Output: u.Output,
+	}
 	if t == (adapter.Tokens{}) {
 		return adapter.TokenUse{}, false
 	}
-	return adapter.TokenUse{ID: r.Message.ID, Model: r.Message.Model, TimeMs: timeMs(r.Timestamp), Tokens: t}, true
+	model := r.Message.Model
+	if u.Speed == "fast" {
+		model += "-fast"
+	}
+	return adapter.TokenUse{ID: r.Message.ID, Model: model, TimeMs: timeMs(r.Timestamp), Tokens: t}, true
 }

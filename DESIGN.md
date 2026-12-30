@@ -67,11 +67,16 @@ component), `theme.js` (applies the theme before the first paint) and
   colour: colours mean states here. The bar under the pointer is read out
   in the line above the chart, no tooltip. Its link is in the sidebar's
   foot, without a count; phones get there from Devices, the chat's "…" and
-  Search.
+  Search. What the tokens are
+  worth at API list prices stands first: a second large number, a column in
+  the parts and in the sessions, and a figure beside each share and in the
+  read-out. It is text only: bars stay tokens, and a note says what the
+  prices are.
   Search (Ctrl/Cmd+K) is a dialog over any view: sessions, folders and
   views in one list, best match first; it answers within a frame, so it
   works on a text made once per session, not on the rows.
-  Devices holds a network map, machines (health, plan usage, folders) and
+  Devices holds a network map, machines (health and the last speed test of
+  their internet connection, plan usage, folders) and
   paired apps. The map is a Mermaid chart of this machine, the machines it
   sees (each line names the network in use: LAN before Tailscale; paired or
   not) and the paired apps; a hidden

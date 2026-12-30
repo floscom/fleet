@@ -24,6 +24,7 @@ import (
 	"fleet/internal/identity"
 	"fleet/internal/sandbox"
 	"fleet/internal/skills"
+	"fleet/internal/speedtest"
 	"fleet/internal/tmux"
 	"fleet/internal/web"
 )
@@ -46,6 +47,11 @@ type Options struct {
 	// connect (`fleet daemon --root`). Paths must be absolute. A folder
 	// that already is a root is left as it is.
 	Roots []config.Root
+	// Models lists the AI Gateway's models with their prices
+	// (pricing.List); nil keeps the built-in prices.
+	Models func(context.Context) ([]byte, error)
+	// SpeedTest measures the internet connection; nil never does.
+	SpeedTest func(context.Context) (speedtest.Result, error)
 }
 
 // webBrowse, for tests, finds the other fleet daemons in place of
@@ -94,6 +100,8 @@ type daemon struct {
 	accounts accountCache
 	// tokens is what the sessions used (tokens.go).
 	tokens tokenLedger
+	prices priceKeeper
+	speed  speedKeeper
 
 	// upd is where the daemon stands with updates (update.go).
 	upd updater
@@ -156,6 +164,8 @@ func Run(ctx context.Context, opts Options) error {
 		conns:   map[*conn]struct{}{},
 		usage:   usageCache{path: config.Path("usage.json")},
 		tokens:  tokenLedger{path: config.Path("tokens.json")},
+		prices:  priceKeeper{path: config.Path("prices.json")},
+		speed:   speedKeeper{path: config.Path("speed.json")},
 
 		sbProbed: map[string]bool{},
 		sbFleet:  map[string]string{},
@@ -307,6 +317,15 @@ func Run(ctx context.Context, opts Options) error {
 	go func() {
 		defer bg.Done()
 		d.updateLoop(ctx)
+	}()
+	bg.Add(2)
+	go func() {
+		defer bg.Done()
+		d.priceLoop(ctx)
+	}()
+	go func() {
+		defer bg.Done()
+		d.speedLoop(ctx)
 	}()
 	bg.Add(1)
 	go func() {

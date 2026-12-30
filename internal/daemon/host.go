@@ -35,5 +35,6 @@ func (d *daemon) hostStats(ctx context.Context) *fleetv1.HostStats {
 	for _, disk := range s.Disks {
 		out.Disks = append(out.Disks, &fleetv1.DiskStats{Mount: disk.Mount, Total: disk.Total, Used: disk.Used, Available: disk.Available})
 	}
+	out.Link = d.linkStats()
 	return out
 }

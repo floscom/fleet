@@ -277,8 +277,8 @@ func (s *webSource) Chat(agent string) (web.Chat, error) {
 	if info, ok, err := s.d.agents.model(a.GetId()); err == nil && ok {
 		c.Model = webModel(info)
 	}
-	if t, ok := s.d.agents.agentTokens(a.GetId()); ok {
-		c.Tokens = &t
+	if t, cost, ok := s.d.agents.agentTokens(a.GetId()); ok {
+		c.Tokens, c.Cost = &t, cost
 	}
 	return c, nil
 }

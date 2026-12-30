@@ -343,6 +343,9 @@ type Tokens struct {
 	Input int64 `json:"input"`
 	// CacheWrite went to the model and into its prompt cache.
 	CacheWrite int64 `json:"cacheWrite"`
+	// CacheWrite1h is the part of CacheWrite the cache keeps for an hour,
+	// which costs more than five minutes; 0 if the CLI does not say.
+	CacheWrite1h int64 `json:"cacheWrite1h,omitempty"`
 	// CacheRead came from the prompt cache: the conversation so far, read
 	// again with every reply.
 	CacheRead int64 `json:"cacheRead"`
@@ -354,6 +357,7 @@ type Tokens struct {
 func (t *Tokens) Add(o Tokens) {
 	t.Input += o.Input
 	t.CacheWrite += o.CacheWrite
+	t.CacheWrite1h += o.CacheWrite1h
 	t.CacheRead += o.CacheRead
 	t.Output += o.Output
 }

@@ -367,6 +367,16 @@ message HostStats {
   // files, and / (but on macOS, whose / is the read-only system volume),
   // each once.
   repeated DiskStats disks = 15;
+  // The machine's internet connection, as the daemon last tested it (every
+  // few hours; speed_test in config.toml). Unset until then.
+  LinkSpeed link = 16;
+}
+
+// LinkSpeed is a speed test's result, in bits per second.
+message LinkSpeed {
+  int64 tested_at_ms = 1;
+  double down_bps = 2;
+  double up_bps = 3;
 }
 
 // DiskStats is the space of a filesystem, in bytes. Available is what

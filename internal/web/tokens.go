@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"fleet/internal/adapter"
+	"fleet/internal/pricing"
 )
 
 // maxTokenDays is the longest period of GET /api/tokens that is not ever.
@@ -32,12 +33,19 @@ type TokenReport struct {
 	// SessionCount in all.
 	Sessions     []TokenSession `json:"sessions"`
 	SessionCount int            `json:"sessionCount"`
+	// Cost is what the period's tokens are worth in USD at API list
+	// prices, by kind; the prices were read at PricesAtMs (Unix ms).
+	// Unpriced are models without a price, left out of every cost.
+	Cost       pricing.Cost `json:"cost"`
+	PricesAtMs int64        `json:"pricesAtMs"`
+	Unpriced   []string     `json:"unpriced,omitempty"`
 }
 
 // TokenDay is what was used on a day.
 type TokenDay struct {
 	Day    string         `json:"day"`
 	Tokens adapter.Tokens `json:"tokens"`
+	Cost   float64        `json:"cost"`
 }
 
 // TokenModel is what a model of an agent CLI used.
@@ -45,6 +53,7 @@ type TokenModel struct {
 	Adapter string         `json:"adapter"`
 	Model   string         `json:"model"`
 	Tokens  adapter.Tokens `json:"tokens"`
+	Cost    float64        `json:"cost"`
 }
 
 // TokenSession is what an agent used, its subagents included.
@@ -61,6 +70,7 @@ type TokenSession struct {
 	// LastMs is when it last used any (Unix ms).
 	LastMs int64          `json:"lastMs,omitempty"`
 	Tokens adapter.Tokens `json:"tokens"`
+	Cost   float64        `json:"cost"`
 }
 
 // apiTokens answers with the TokenReport of ?days= (7 without it).

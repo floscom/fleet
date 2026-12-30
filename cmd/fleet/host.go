@@ -98,7 +98,19 @@ func printHost(w io.Writer, s *fleetv1.HostStats) {
 		p := diskPct(d)
 		t.row(label, d.Mount, fmt.Sprintf("%s used of %s (%s), %s free", bytesIEC(d.Used), bytesIEC(d.Total), pct(p), bytesIEC(d.Available))+warn(p >= hostFullPct))
 	}
+	if l := s.Link; l != nil {
+		t.row("network", fmt.Sprintf("%s down, %s up, tested %s ago", mbit(l.DownBps), mbit(l.UpBps), age(l.TestedAtMs)))
+	}
 	t.flush()
+}
+
+// mbit says a speed in megabits per second.
+func mbit(bps float64) string {
+	m := bps / 1e6
+	if m < 10 {
+		return fmt.Sprintf("%.1f Mbit/s", m)
+	}
+	return fmt.Sprintf("%.0f Mbit/s", m)
 }
 
 // hostSummary sums a host reading up in one line, for `fleet status`.

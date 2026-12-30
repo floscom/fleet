@@ -26,6 +26,8 @@ import (
 	"fleet/internal/client"
 	"fleet/internal/config"
 	"fleet/internal/daemon"
+	"fleet/internal/pricing"
+	"fleet/internal/speedtest"
 	"fleet/internal/web"
 )
 
@@ -186,6 +188,8 @@ func newDaemonCmd() *cobra.Command {
 				Web:         f.web,
 				NoMDNS:      f.noMDNS,
 				Roots:       roots,
+				Models:      pricing.List,
+				SpeedTest:   speedtest.Default.Run,
 			})
 			if errors.Is(err, daemon.ErrRestart) {
 				// Same pid, arguments, log and service manager; the new

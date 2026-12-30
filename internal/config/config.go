@@ -70,6 +70,9 @@ type Config struct {
 	// PullOnStart: an agent starting on a branch that is behind its remote
 	// is asked to pull first. Default true.
 	PullOnStart *bool `toml:"pull_on_start,omitempty"`
+	// SpeedTest measures the internet connection every few hours, to show
+	// it with the machine's stats. Default true.
+	SpeedTest *bool `toml:"speed_test,omitempty"`
 	// TmuxSocket is the tmux -L socket name. Default: DefaultTmuxSocket.
 	TmuxSocket string `toml:"tmux_socket"`
 	// DefaultIsolation: "worktree" (default; falls back to pinned outside git) or "pinned".
@@ -369,6 +372,9 @@ func (c Config) AutoUpdateOn() bool { return c.AutoUpdate == nil || *c.AutoUpdat
 
 // PullOnStartOn reports the effective pull_on_start setting.
 func (c Config) PullOnStartOn() bool { return c.PullOnStart == nil || *c.PullOnStart }
+
+// SpeedTestOn reports the effective speed_test setting.
+func (c Config) SpeedTestOn() bool { return c.SpeedTest == nil || *c.SpeedTest }
 
 // WorkDirOrHome returns the work folder (WorkDir with "~" expanded,
 // symlink-resolved), or the home directory when none is set or it is not

@@ -153,7 +153,7 @@ On the server:
 fleet start                     # daemon in the background, log in ~/.fleet/daemon.log
 fleet roots add ~/code --trust  # allow agents in ~/code (root name "code"), skip trust prompts
 fleet adapters                  # which agent CLIs were found
-fleet host                      # the machine: CPU, load, memory, disks
+fleet host                      # the machine: CPU, load, memory, disks, internet speed
 fleet run claude code:api --attach   # try it locally; detach with Ctrl-\
 fleet pair                      # one-time code + server fingerprint for a new device
 fleet web                       # admin link for the web dashboard: sessions, folders, roots
@@ -193,7 +193,7 @@ paired at or its Tailscale one.
 | `fleet stop [--force]` | Stop the daemon. Agents keep running in tmux. |
 | `fleet service [status]` / `service install [--listen ...] [--web ...] [--no-mdns] [--root DIR]... [--trust] [--join KEY]` / `service uninstall` | Run the daemon as a service that starts at boot (systemd on Linux, launchd on macOS); see [Run it as a service](#run-it-as-a-service). |
 | `fleet status` | Daemon version, uptime, a line on the machine's load, memory and disks, server id, agent, root and device counts. |
-| `fleet host [--json]` | The daemon's machine: OS, kernel, CPU, uptime, load, memory, swap and the disks of `/`, the home folder, the roots and `~/.fleet`. A line ends in `!` when the load passes one per CPU or memory, swap or a disk is 90% full. With `-H`, of a paired server. |
+| `fleet host [--json]` | The daemon's machine: OS, kernel, CPU, uptime, load, memory, swap, the disks of `/`, the home folder, the roots and `~/.fleet`, and the last [speed test](#internet-speed). A line ends in `!` when the load passes one per CPU or memory, swap or a disk is 90% full. With `-H`, of a paired server. |
 | `fleet version` | Print the version. |
 | `fleet update [--check] [--auto on\|off]` | Install the newest release now (the daemon restarts on it once no agent works), only check for one, or turn automatic updates on or off. With `-H`, a paired server's daemon; without a running daemon, this binary. |
 | `fleet roots` / `roots add <path> [--name N] [--adapters a,b] [--trust]` / `roots rm <name>` | Manage the folders agents may run in. `--trust`: see [Folder trust](#folder-trust). |
@@ -495,6 +495,8 @@ Everything lives in `FLEET_HOME` (default `~/.fleet`, mode 0700):
 | `fleet-key` | the key shared by machines that manage each other (0600), from `fleet web` or `--join` |
 | `servers.json` | daemons this machine has paired with |
 | `agents.json`, `agents/<id>/` | agent registry and per-agent adapter files |
+| `tokens.json`, `prices.json` | the tokens each session used; the model prices last read with the AI CLI |
+| `speed.json` | the last [speed test](#internet-speed) |
 | `worktrees/` | git worktrees created for agents |
 | `clones/` | repositories cloned for agents (`--clone`) |
 | `sandbox/` | default `[sandbox] dir`: worktrees, clones, state and home of sandboxed agents |
@@ -534,6 +536,10 @@ auto_update = true
 # "Starting on the newest commits"). Default true.
 # `fleet settings pull-on-start off|on` sets it at runtime.
 pull_on_start = true
+
+# Test the internet connection every six hours, up to 150 MB a test (see
+# "Internet speed"). Default true.
+speed_test = true
 
 # tmux -L socket name. Default "fleet" for ~/.fleet, and
 # "fleet-<hash of FLEET_HOME>" for any other FLEET_HOME.
@@ -835,7 +841,7 @@ from the link; the same key unlocks every machine in the fleet, no
   Claude Code and Codex are installed and how much of the account's plan
   limits are used (polled from the provider at most every 45s), plus OS,
   CPU, memory, swap, disk and load, with a meter that turns amber/red near
-  capacity.
+  capacity, and the speed of its [internet connection](#internet-speed).
 - **See the tokens used** — *Tokens* (under *Machines* at the foot of the
   sidebar, folded away at first; on a phone the button on Devices) adds up
   what the sessions of every machine used today, in 7 or 30 days or ever:
@@ -843,7 +849,8 @@ from the link; the same key unlocks every machine in the fleet, no
   numbers come from what Claude Code, Codex and Gemini CLI record in their
   transcripts, subagents included; shells have none. *New tokens* are
   input, cache writes and output; what a reply reads again from the prompt
-  cache is many times more and stands beside them. The first start after
+  cache is many times more and stands beside them. Beside the numbers is
+  [what they are worth](#what-tokens-are-worth). The first start after
   an update reads the transcripts of all listed sessions, a few minutes in
   the background. The counts are kept in `~/.fleet/tokens.json`, also for
   sessions you delete.
@@ -911,6 +918,31 @@ and **Turn auto-resume off** (or `[limits] auto_resume = false` globally),
 and a notification fires. It does nothing while the agent is still
 working, and gives up — with a notification — after 3 resumes the session
 never reacted to, or 4 limits within an hour.
+
+### What tokens are worth
+
+The Tokens view, and the token count of a session, say what the tokens would
+have cost at the providers' API list prices: not what you pay for a plan, but
+what the plan gave you. Input, cache writes, cache reads and output each have
+their own price, and Claude's writes kept for an hour cost more than those
+kept for five minutes. Surcharges for very long prompts are not counted.
+
+The prices are those of Vercel's AI Gateway. Fleet has a table of them built
+in, and where the [AI CLI](https://www.npmjs.com/package/ai-cli) is installed
+the daemon reads them anew once a day (`ai models --json`, which needs no
+key) into `~/.fleet/prices.json`. A model without a price is named under the
+numbers and left out of the worth. `go generate ./internal/pricing` renews
+the built-in table.
+
+### Internet speed
+
+Each daemon tests its machine's internet connection a minute after it starts,
+when the last test is older than six hours, and every six hours after that.
+Devices shows the result on the machine's card, `fleet host` in a line. The
+test moves filler bytes to and from `speed.cloudflare.com` for a few
+seconds, up to 100 MB down and 50 MB up, so as much as 600 MB a day on a
+fast link. On a metered connection turn it off with `speed_test = false` in
+`config.toml`.
 
 ### Sessions in the browser
 

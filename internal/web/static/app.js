@@ -4601,7 +4601,7 @@
       onReply: (r) => {
         if (r.agent) chatAgent(chat.host, r.agent);
         chatModel(r.model);
-        chatTokens(r.tokens);
+        chatTokens(r.tokens && { ...r.tokens, usd: r.cost || 0 });
         chatAsks(r.asks);
         // The media follow: in full at first, then with each image; so do
         // the files (read when the session opens, a shell has no chat), a
@@ -10656,6 +10656,8 @@
   // by day, model and machine, and each session's share. Each daemon counts
   // its own (GET /api/tokens). The numbers are new tokens; those read again
   // from the prompt cache are many times as many and stand beside them.
+  // Each daemon also says what they are worth at API list prices; a sum of
+  // tokens carries that as usd.
 
   const TK_STALE_MS = 30000;
   const TK_PERIODS = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All']];
@@ -10670,22 +10672,37 @@
   if (!TK_PERIODS.some(([d]) => d === TK.days)) TK.days = 7;
 
   const newTokens = (t) => (t.input || 0) + (t.cacheWrite || 0) + (t.output || 0);
-  const tokensSay = (t) => `${fmtTokens(newTokens(t))} new` + (t.cacheRead ? ` · ${fmtTokens(t.cacheRead)} cached` : '');
+  const tokensSay = (t) => `${fmtTokens(newTokens(t))} new` + (t.cacheRead ? ` · ${fmtTokens(t.cacheRead)} cached` : '') +
+    (t.usd ? ` · worth ${fmtUSD(t.usd)}` : '');
+
+  // fmtUSD says an amount: $0.42, $12.40, $4,812.
+  function fmtUSD(n) {
+    if (!n) return '$0';
+    if (n < 0.01) return '<$0.01';
+    const digits = n < 100 ? 2 : 0;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
 
   function addTokens(sum, t) {
-    for (const k of ['input', 'cacheWrite', 'cacheRead', 'output']) sum[k] = (sum[k] || 0) + (t[k] || 0);
+    for (const k of ['input', 'cacheWrite', 'cacheRead', 'output', 'usd']) sum[k] = (sum[k] || 0) + (t[k] || 0);
     return sum;
   }
 
-  // tokenSplit is what tokens t are made of, as a list.
-  function tokenSplit(t) {
-    const row = (what, n, cls, title) => [h('dt', { class: cls, title }, what), h('dd', { class: cls, title: (n || 0).toLocaleString() }, fmtTokens(n))];
-    return h('dl', 'tk-split',
-      row('New tokens', newTokens(t), 'sum', 'Input, cache writes and output'),
-      row('Input', t.input, 'part', 'Sent to the model, not cached'),
-      row('Written to the cache', t.cacheWrite, 'part', 'Sent to the model and kept in its prompt cache'),
-      row('Output', t.output, 'part', 'What the model wrote, its thinking included'),
-      row('Read from the cache', t.cacheRead, 'sum', 'The conversation so far, read again with every reply'));
+  // tokenSplit is what tokens t are made of, as a list; with usd, what
+  // each kind is worth ({input, cacheWrite, cacheRead, output}), too.
+  function tokenSplit(t, usd) {
+    const row = (what, n, cls, title, worth) => [
+      h('dt', { class: cls, title }, what),
+      h('dd', { class: cls, title: (n || 0).toLocaleString() }, fmtTokens(n)),
+      usd ? h('dd', { class: cls }, fmtUSD(worth)) : null,
+    ];
+    return h('dl', 'tk-split' + (usd ? ' priced' : ''),
+      row('New tokens', newTokens(t), 'sum', 'Input, cache writes and output', usd && usd.input + usd.cacheWrite + usd.output),
+      row('Input', t.input, 'part', 'Sent to the model, not cached', usd && usd.input),
+      row('Written to the cache', t.cacheWrite, 'part', 'Sent to the model and kept in its prompt cache', usd && usd.cacheWrite),
+      row('Output', t.output, 'part', 'What the model wrote, its thinking included', usd && usd.output),
+      row('Read from the cache', t.cacheRead, 'sum', 'The conversation so far, read again with every reply', usd && usd.cacheRead),
+      !usd && t.usd ? [h('dt', { class: 'sum', title: 'What these tokens cost at API list prices' }, 'Worth'), h('dd', 'sum', fmtUSD(t.usd))] : null);
   }
 
   const tokenHosts = () => machines().filter((m) => hostUp(m.state));
@@ -10754,9 +10771,9 @@
   function tokenChart(bars) {
     const top = bars.reduce((m, b) => (newTokens(b.t) > newTokens(m.t) ? b : m), bars[0]);
     const max = newTokens(top.t);
-    const says = (b) => `${b.label}: ${newTokens(b.t) ? tokensSay(b.t) : 'nothing'}`;
+    const says = (b) => `${b.label}: ${newTokens(b.t) || b.t.usd ? tokensSay(b.t) : 'nothing'}`;
     const read = h('p', 'tk-read');
-    const show = (b) => fill(read, b ? [h('strong', null, b.label), ' ', newTokens(b.t) ? tokensSay(b.t) : 'nothing']
+    const show = (b) => fill(read, b ? [h('strong', null, b.label), ' ', newTokens(b.t) || b.t.usd ? tokensSay(b.t) : 'nothing']
       : [h('strong', null, 'Most: ' + top.label), ' ', tokensSay(top.t)]);
     show(null);
     const cols = bars.map((b) => {
@@ -10792,7 +10809,8 @@
       parts.map((x) => {
         const n = newTokens(x.t);
         const pct = whole ? (100 * n) / whole : 0;
-        return meter(x.name, pct, `${fmtTokens(n)} · ${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%`, Infinity, Infinity, `${x.title || x.name}: ${tokensSay(x.t)}`);
+        const worth = x.unpriced ? ' · no price' : x.t.usd ? ' · ' + fmtUSD(x.t.usd) : '';
+        return meter(x.name, pct, `${fmtTokens(n)} · ${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%${worth}`, Infinity, Infinity, `${x.title || x.name}: ${tokensSay(x.t)}`);
       }));
   }
 
@@ -10808,8 +10826,10 @@
     const inner = [
       h('span', 'prv-ic', logo(s.adapter)),
       h('span', 'bd-main', h('span', 'bd-title', name), h('span', 'prv-facts', facts, s.lastMs ? relTime(s.lastMs, '', true) : null)),
-      h('span', { class: 'tk-n', title: tokensSay(s.tokens) }, h('strong', null, fmtTokens(newTokens(s.tokens))),
-        h('span', null, s.tokens.cacheRead ? `+ ${fmtTokens(s.tokens.cacheRead)} cached` : '')),
+      h('span', 'tk-side',
+        s.cost ? h('span', { class: 'tk-usd', title: 'Worth at API list prices' }, fmtUSD(s.cost)) : null,
+        h('span', { class: 'tk-n', title: tokensSay(s.tokens) }, h('strong', null, fmtTokens(newTokens(s.tokens))),
+          h('span', null, s.tokens.cacheRead ? `+ ${fmtTokens(s.tokens.cacheRead)} cached` : ''))),
     ];
     return h('li', 'bd-row', s.gone ? h('div', 'tk-gone', inner) : h('a', { href: chatHash(host, s.agent), 'data-focus': 'tk-' + agentKey(host, s.agent) }, inner));
   }
@@ -10831,18 +10851,30 @@
     let sessions = [];
     let count = 0;
     let today = '';
+    const usd = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+    const unpriced = new Set();
+    let pricesAt = 0;
+    let priced = false;
     for (const { m, g: { r } } of have) {
       const own = {};
+      if (r.cost) { // a daemon from before prices sends none
+        priced = true;
+        for (const k of Object.keys(usd)) usd[k] += r.cost[k] || 0;
+        for (const x of r.unpriced || []) unpriced.add(x);
+        pricesAt = Math.max(pricesAt, r.pricesAtMs || 0);
+      }
       for (const d of r.byDay) {
-        addTokens(own, d.tokens);
-        byDay.set(d.day, addTokens(byDay.get(d.day) || {}, d.tokens));
+        const t = { ...d.tokens, usd: d.cost };
+        addTokens(own, t);
+        byDay.set(d.day, addTokens(byDay.get(d.day) || {}, t));
       }
       addTokens(sum, own);
       parts.push({ name: m.name.replace(/\.local$/, ''), title: m.name, t: own });
       for (const x of r.byModel) {
         const key = x.adapter + ' ' + x.model;
         const cur = byModel.get(key) || { name: x.model.replace(/^claude-/, '') || 'unknown model', title: x.model || x.adapter, t: {} };
-        addTokens(cur.t, x.tokens);
+        addTokens(cur.t, { ...x.tokens, usd: x.cost });
+        if ((r.unpriced || []).includes(x.model)) cur.unpriced = true;
         byModel.set(key, cur);
       }
       sessions.push(...r.sessions.map((s) => ({ s, host: m.id })));
@@ -10863,6 +10895,10 @@
     if (old.length) notes.push(`Not included: ${old.join(', ')}. Update fleet there to count them.`);
     const failed = missing.filter((x) => !x.g.old).map((x) => `${x.m.name} (${x.g.error})`);
     if (failed.length) notes.push(`Could not ask ${failed.join(', ')}.`);
+    const noPrices = have.filter((x) => !x.g.r.cost).map((x) => x.m.name);
+    if (priced && noPrices.length) notes.push(`Not in the worth: ${noPrices.join(', ')}. Update fleet there to price them.`);
+    if (unpriced.size) notes.push(`Not in the worth, no price known: ${[...unpriced].map((x) => x || 'unknown model').join(', ')}.`);
+    const worth = usd.input + usd.cacheWrite + usd.cacheRead + usd.output;
     const waiting = got.some((x) => !x.g.r && !x.g.error);
 
     const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Period' }, TK_PERIODS.map(([d, text]) => h('button', {
@@ -10882,8 +10918,10 @@
     else {
       body = [
         h('section', { class: 'tk-sum', 'aria-label': 'In all' },
-          h('div', 'tk-hero', h('strong', null, fmtTokens(whole)), h('span', null, 'new tokens in ', plural(count, 'session'))),
-          tokenSplit(sum)),
+          h('div', 'tk-heroes',
+            priced ? h('div', 'tk-hero', h('strong', null, fmtUSD(worth)), h('span', null, 'worth at API prices')) : null,
+            h('div', 'tk-hero', h('strong', null, fmtTokens(whole)), h('span', null, 'new tokens in ', plural(count, 'session')))),
+          tokenSplit(sum, priced ? usd : null)),
         noted,
         TK.days === 1 ? null : tokenChart(tokenBars(byDay, today, TK.days)),
         h('div', 'tk-cols',
@@ -10895,6 +10933,8 @@
           TK.all = !TK.all;
           renderTokens();
         } }, TK.all ? `Show the first ${TK_TOP}` : listed < count ? `Show the first ${listed}` : `Show all ${listed}`) : null,
+        priced ? h('p', 'tk-note', 'Worth is what these tokens cost at API list prices, not what a plan costs. Prices are Vercel AI Gateway’s, read with the ai CLI',
+          pricesAt ? ` on ${MONTH_DAY(new Date(pricesAt))}` : '', '. Surcharges for long prompts are not counted.') : null,
       ];
     }
 
@@ -11323,7 +11363,20 @@
       (s.disks || []).map((d) => {
         const pct = share(d.used, d.used + d.available); // as df counts it: of what users may fill
         return meter('Disk ' + (d.mount === '/' ? '/' : baseName(d.mount)), pct, Math.round(pct) + '%', 80, 90, `${d.mount}: ${fmtIEC(d.used)} used of ${fmtIEC(d.total)}, ${fmtIEC(d.available)} free`);
-      }));
+      }),
+      linkRow(s.link));
+  }
+
+  const fmtMbit = (bps) => (bps < 10e6 ? (bps / 1e6).toFixed(1) : String(Math.round(bps / 1e6)));
+
+  // linkRow is the machine's internet connection as it was last tested.
+  function linkRow(l) {
+    if (!l) return null;
+    const way = (arrow, says, bps) => [h('span', { 'aria-hidden': 'true' }, arrow + ' '), h('span', 'sr-only', says + ' '), h('strong', null, fmtMbit(bps)), ' '];
+    return h('div', { class: 'meter net', title: `Internet: ${fmtMbit(l.downBps)} Mbit/s down, ${fmtMbit(l.upBps)} Mbit/s up, tested ${new Date(l.testedAtMs).toLocaleString()} against speed.cloudflare.com` },
+      h('span', 'meter-l', 'Network'),
+      h('span', 'meter-net', way('↓', 'down', l.downBps), way('↑', 'up', l.upBps), 'Mbit/s'),
+      h('span', 'meter-v', clock(l.testedAtMs)));
   }
 
   function agentsSec(list) {

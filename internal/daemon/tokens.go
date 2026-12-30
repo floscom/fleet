@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -34,6 +35,10 @@ const (
 	tokenSaveEvery = time.Minute
 	// maxTokenSessions is how many sessions a report lists.
 	maxTokenSessions = 200
+	// tokenLedgerVersion changes when more is read from a transcript:
+	// sessions counted before are then counted anew while their files are
+	// there. 1 tells the writes an hour in the cache apart.
+	tokenLedgerVersion = 1
 )
 
 // dayTokens is what was used by day (YYYY-MM-DD, local time) and model.
@@ -60,6 +65,7 @@ type tokenSession struct {
 	Path    string `json:"path,omitempty"`
 	// Size is how many bytes its files had when they were counted.
 	Size   int64     `json:"size"`
+	V      int       `json:"v,omitempty"` // the tokenLedgerVersion counted with
 	LastMs int64     `json:"last_ms,omitempty"`
 	Days   dayTokens `json:"days"`
 }
@@ -285,7 +291,7 @@ func (l *tokenLedger) count(j *tokenJob, limit int64) (read int64, done bool) {
 		l.load()
 		s := l.sessions[path]
 		l.mu.Unlock()
-		if s != nil && size <= s.Size {
+		if s != nil && (size < s.Size || size == s.Size && s.V == tokenLedgerVersion) {
 			l.publish(j, nil)
 			return 0, true
 		}
@@ -364,7 +370,7 @@ func (l *tokenLedger) publish(j *tokenJob, scan *tokenScan) {
 		l.sessions[j.files.path] = s
 	}
 	if scan != nil {
-		s.Size, s.LastMs, s.Days = scan.size, scan.lastMs, dayTokens{}
+		s.Size, s.V, s.LastMs, s.Days = scan.size, tokenLedgerVersion, scan.lastMs, dayTokens{}
 		for day, models := range scan.days {
 			for model, t := range models {
 				s.Days.add(day, model, t)
@@ -384,9 +390,10 @@ func (l *tokenLedger) publish(j *tokenJob, scan *tokenScan) {
 	}
 }
 
-// agentTokens is what agent id used in all its sessions; ok is false while
-// nothing is counted.
-func (m *manager) agentTokens(id string) (sum adapter.Tokens, ok bool) {
+// agentTokens is what agent id used in all its sessions, and what that is
+// worth in USD; ok is false while nothing is counted.
+func (m *manager) agentTokens(id string) (sum adapter.Tokens, cost float64, ok bool) {
+	prices := m.d.prices.current()
 	l := &m.d.tokens
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -396,13 +403,16 @@ func (m *manager) agentTokens(id string) (sum adapter.Tokens, ok bool) {
 			continue
 		}
 		for _, models := range s.Days {
-			for _, t := range models {
+			for model, t := range models {
 				sum.Add(t)
+				if r, known := prices.Lookup(model); known {
+					cost += r.Cost(t).Total()
+				}
 				ok = true
 			}
 		}
 	}
-	return sum, ok
+	return sum, cost, ok
 }
 
 // tokenReport adds up what was used in the last days days until now, today
@@ -422,10 +432,15 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 		created[id] = a.CreatedAtMs
 	}
 	m.mu.Unlock()
+	prices := m.d.prices.current()
+	r.PricesAtMs = prices.AtMs
+	unpriced := map[string]bool{}
 
 	type modelKey struct{ adapter, model string }
 	byDay := map[string]adapter.Tokens{}
 	byModel := map[modelKey]adapter.Tokens{}
+	dayCost := map[string]float64{}
+	modelCost := map[modelKey]float64{}
 	type session struct {
 		web.TokenSession
 		models map[string]int64
@@ -438,6 +453,7 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 	r.Counting = l.counting
 	for _, s := range l.sessions {
 		var sum adapter.Tokens
+		var cost float64
 		models := map[string]int64{}
 		for day, ms := range s.Days {
 			if day < from {
@@ -452,6 +468,16 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 				mt := byModel[k]
 				mt.Add(t)
 				byModel[k] = mt
+				rates, known := prices.Lookup(model)
+				if !known {
+					unpriced[model] = true
+					continue
+				}
+				c := rates.Cost(t)
+				r.Cost.Add(c)
+				cost += c.Total()
+				dayCost[day] += c.Total()
+				modelCost[k] += c.Total()
 			}
 		}
 		if len(models) == 0 || len(s.Agents) == 0 {
@@ -475,6 +501,7 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 			x.Name, x.Title, x.Adapter, x.Path, x.LastMs = s.Name, s.Title, s.Adapter, s.Path, s.LastMs
 		}
 		x.Tokens.Add(sum)
+		x.Cost += cost
 		for model, n := range models {
 			x.models[model] += n
 		}
@@ -482,11 +509,11 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 	l.mu.Unlock()
 
 	for day, t := range byDay {
-		r.ByDay = append(r.ByDay, web.TokenDay{Day: day, Tokens: t})
+		r.ByDay = append(r.ByDay, web.TokenDay{Day: day, Tokens: t, Cost: dayCost[day]})
 	}
 	slices.SortFunc(r.ByDay, func(a, b web.TokenDay) int { return strings.Compare(a.Day, b.Day) })
 	for k, t := range byModel {
-		r.ByModel = append(r.ByModel, web.TokenModel{Adapter: k.adapter, Model: k.model, Tokens: t})
+		r.ByModel = append(r.ByModel, web.TokenModel{Adapter: k.adapter, Model: k.model, Tokens: t, Cost: modelCost[k]})
 	}
 	slices.SortFunc(r.ByModel, func(a, b web.TokenModel) int {
 		return cmp.Or(cmp.Compare(b.Tokens.New(), a.Tokens.New()), strings.Compare(a.Adapter+a.Model, b.Adapter+b.Model))
@@ -503,6 +530,7 @@ func (m *manager) tokenReport(days int, now time.Time) web.TokenReport {
 	slices.SortFunc(r.Sessions, func(a, b web.TokenSession) int {
 		return cmp.Or(cmp.Compare(b.Tokens.New(), a.Tokens.New()), strings.Compare(a.Agent, b.Agent))
 	})
+	r.Unpriced = slices.Sorted(maps.Keys(unpriced))
 	r.SessionCount = len(r.Sessions)
 	if len(r.Sessions) > maxTokenSessions {
 		r.Sessions = r.Sessions[:maxTokenSessions]
