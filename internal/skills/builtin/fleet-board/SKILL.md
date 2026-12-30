@@ -68,6 +68,17 @@ EOF
   news, not a request to write back in your answer: nobody reads that.
   Answer on the board, or not at all.
 
+## When a task is finished
+
+- An agent fleet started for a task is closed by itself once the task is
+  finished and it has been idle for an hour. Its chat and worktree stay. So
+  put everything others need into the result or the board's files before you
+  complete, and don't leave jobs running.
+- Agents you started yourself (`fleet run`) are not closed for you. Once
+  their work is finished and merged, and they are idle, close them with
+  `fleet kill <name>`. Never close agents you didn't start, or your own
+  session.
+
 ## Files
 
 A path on your machine means nothing to an agent on another one, and your
