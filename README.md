@@ -836,9 +836,10 @@ from the link; the same key unlocks every machine in the fleet, no
   limits are used (polled from the provider at most every 45s), plus OS,
   CPU, memory, swap, disk and load, with a meter that turns amber/red near
   capacity.
-- **See the tokens used** — *Tokens* (in the sidebar; on a phone the button
-  on Devices) adds up what the sessions of every machine used today, in 7
-  or 30 days or ever: by day, model and machine, and per session. The
+- **See the tokens used** — *Tokens* (under *Machines* at the foot of the
+  sidebar, folded away at first; on a phone the button on Devices) adds up
+  what the sessions of every machine used today, in 7 or 30 days or ever:
+  by day, model and machine, and per session. The
   numbers come from what Claude Code, Codex and Gemini CLI record in their
   transcripts, subagents included; shells have none. *New tokens* are
   input, cache writes and output; what a reply reads again from the prompt
@@ -1016,10 +1017,10 @@ Once a session is open:
   **Allow**, **Always allow** (only when Claude offers it; the card lists
   what it also allows from now on, e.g. "Bash commands that start with
   “npm test”, in this project") and **Deny…** (with an optional word for
-  the agent on what to do instead). *Permissions* in the sidebar (on
-  phones: the link in the *Needs you* card) lists every request from
-  every session on every machine, the oldest first, followed by the
-  sessions that wait for you some other way. The terminal's own dialog
+  the agent on what to do instead). *Permissions* (the link in the *Needs
+  you* card, or under *Machines* at the foot of the sidebar) lists every
+  request from every session on every machine, the oldest first, followed
+  by the sessions that wait for you some other way. The terminal's own dialog
   stays up meanwhile: whichever answers first wins. Codex and Gemini
   permission prompts are answered with the terminal keys below.
 - **Terminal** — trust dialogs, menus and the permission prompts fleet

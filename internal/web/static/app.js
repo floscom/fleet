@@ -64,7 +64,7 @@
     qf: 'all', // the quick filter above the sessions: 'all' or a QF key
     qh: null, // the machine filter beside it: null for all, else a host id ('' is this one)
     archivedOpen: false,
-    machinesOpen: load('fleet.machinesOpen', true), // the sidebar foot's machine list
+    footOpen: load('fleet.footOpen', false), // the sidebar foot: the machines, Permissions and Tokens
     snoozedOpen: load('fleet.snoozedOpen', false),
     sideOff: SOLO, // desktops: the sidebar is hidden
     drawer: false, // tablets: the sidebar drawer is open
@@ -659,9 +659,7 @@
     renderSideList();
     renderSideFoot();
     renderPRNav();
-    renderPermNav();
     renderBoardNav();
-    $('tokens-nav')?.setAttribute('aria-current', U.view === 'tokens' ? 'page' : 'false');
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
@@ -964,8 +962,6 @@
       h('a', { id: 'pr-nav', class: 'nav-link not-phone', href: '#/prs', title: 'Pull requests' }, icon('pr'), h('span', 'grow', 'Pull requests'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { id: 'board-nav', class: 'nav-link not-phone', href: '#/board', title: 'Board' }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { id: 'board-nav-phone', class: 'nav-link on-phone', href: '#/board', hidden: true }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' }), icon('chevron-right', 'i-sm')),
-      h('a', { id: 'perm-nav', class: 'nav-link not-phone', href: '#/permissions', title: 'Permissions' }, icon('shield'), h('span', 'grow', 'Permissions'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
-      h('a', { id: 'tokens-nav', class: 'nav-link not-phone', href: '#/tokens', title: 'Tokens' }, icon('chart'), h('span', 'grow', 'Tokens')),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Group sessions', title: 'Group sessions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => groupMenu(ev.currentTarget) }, icon('sliders', 'i-sm'))));
@@ -1519,11 +1515,13 @@
 
     const waiting = live.filter((x) => x.a.state === 'needs_input');
     if (waiting.length && !words.length && !qf && U.qh === null) {
-      // Phones have no sidebar link to the permissions: the card leads there.
+      // The sidebar's link to the permissions is folded away, and phones
+      // have none: the card leads there. The sidebar is narrow, so the
+      // heading is shorter beside the link.
       const asks = waiting.reduce((n, x) => n + (x.a.permissions || []).length, 0);
       kids.push(h('section', { class: 'attn', 'aria-label': 'Sessions that need you' },
-        h('div', 'attn-h', icon('alert'), h('span', 'grow', waiting.length === 1 ? 'Needs you' : `${waiting.length} sessions need you`),
-          asks ? h('a', { class: 'attn-link on-phone', href: '#/permissions', 'aria-label': `Permissions, ${plural(asks, 'request')} waiting` }, icon('shield'), 'Permissions', h('span', 'attn-n', String(asks)), icon('chevron-right')) : null),
+        h('div', 'attn-h', icon('alert'), h('span', 'grow', waiting.length === 1 ? 'Needs you' : asks ? [`${waiting.length} `, h('span', 'on-phone', 'sessions '), 'need you'] : `${waiting.length} sessions need you`),
+          asks ? h('a', { class: 'attn-link', href: '#/permissions', 'aria-label': `Permissions, ${plural(asks, 'request')} waiting` }, icon('shield'), 'Permissions', h('span', 'attn-n', String(asks)), icon('chevron-right', 'on-phone')) : null),
         waiting.map(({ a, host }) => h('a', { class: 'attn-item', href: chatHash(host, a.id) },
           avatar(a, host),
           h('div', 'row-main', h('div', 'row-name', label(a)), h('div', 'attn-q', a.stateDetail || 'Waiting for you in its terminal')),
@@ -1791,7 +1789,8 @@
   }
 
   // The sidebar's foot lists the machines, one a line, FOOT_MAX at most
-  // (past that the last line counts the rest).
+  // (past that the last line counts the rest), and under them links
+  // Permissions and Tokens. It starts folded: the sessions need the room.
   const FOOT_MAX = 4;
   const FOOT_STATE = { checking: 'checking…', not_joined: 'not joined', unreachable: 'unreachable', nodash: 'no dashboard' };
 
@@ -1826,16 +1825,16 @@
     const foot = $('side-foot');
     if (foot) {
       const shown = ms.length > FOOT_MAX ? ms.slice(0, FOOT_MAX - 1) : ms;
-      const open = U.machinesOpen;
-      const foldTitle = () => (U.machinesOpen ? 'Fold the machines away' : 'Show the machines');
+      const open = U.footOpen;
+      const foldTitle = () => (U.footOpen ? 'Fold away' : 'Show the machines, Permissions and Tokens');
       // Folding changes classes in place, so the list slides; a render
       // after it draws the same state.
       const toggle = h('button', { type: 'button', class: 'grp-toggle foot-toggle', 'aria-expanded': String(open), 'aria-controls': 'foot-body', onclick: () => {
-        U.machinesOpen = !U.machinesOpen;
-        save('fleet.machinesOpen', U.machinesOpen);
-        foot.classList.toggle('shut', !U.machinesOpen);
-        toggle.setAttribute('aria-expanded', String(U.machinesOpen));
-        body.inert = !U.machinesOpen;
+        U.footOpen = !U.footOpen;
+        save('fleet.footOpen', U.footOpen);
+        foot.classList.toggle('shut', !U.footOpen);
+        toggle.setAttribute('aria-expanded', String(U.footOpen));
+        body.inert = !U.footOpen;
         toggle.title = foldTitle();
       } }, icon('chevron-down'), 'Machines', h('span', 'grp-count', `${up}/${ms.length}`),
       h('span', { class: 'fm-dots foot-dots', 'aria-hidden': 'true' }, ms.slice(0, 8).map((m) => h('span', MACHINE_STATE[m.state][0]))));
@@ -1844,7 +1843,10 @@
         h('a', { class: 'foot-machines', href: '#/devices', 'aria-current': U.view === 'devices' ? 'page' : null, 'aria-label': text, title: 'Devices' },
           shown.map(footMachine),
           shown.length < ms.length ? h('span', 'fm fm-more', h('span', 'fm-name', `${ms.length - shown.length} more`),
-            h('span', 'fm-dots', ms.slice(shown.length, shown.length + 8).map((m) => h('span', MACHINE_STATE[m.state][0])))) : null)));
+            h('span', 'fm-dots', ms.slice(shown.length, shown.length + 8).map((m) => h('span', MACHINE_STATE[m.state][0])))) : null),
+        h('div', 'foot-links',
+          h('a', { id: 'perm-nav', class: 'nav-link', href: '#/permissions' }, icon('shield'), h('span', 'grow', 'Permissions'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+          h('a', { class: 'nav-link', href: '#/tokens', title: 'Tokens', 'aria-current': U.view === 'tokens' ? 'page' : null }, icon('chart'), h('span', 'grow', 'Tokens')))));
       body.inert = !open;
       foot.classList.toggle('shut', !open);
       fill(foot,
@@ -1853,6 +1855,7 @@
           h('a', { class: 'icon-btn', href: '#/teams', 'aria-label': 'Teams', title: 'Teams', 'aria-current': U.view === 'teams' ? 'page' : null }, icon('users')),
           iconBtn('settings', 'Settings', openSettings)),
         body);
+      renderPermNav();
     }
     const dots = $('side-dots');
     if (dots) {
@@ -3405,8 +3408,9 @@
     }
   }
 
-  // renderPermNav puts the count on the sidebar's Permissions link (on
-  // phones the sidebar's "Needs you" card leads there).
+  // renderPermNav puts the count on the Permissions link in the sidebar's
+  // foot. The foot may be folded, and phones have none: while something
+  // waits, the sidebar's "Needs you" card leads there too.
   function renderPermNav() {
     const live = new Set();
     for (const x of permList()) live.add(permKey(x.host, x.a, x.p));

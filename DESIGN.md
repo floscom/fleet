@@ -44,10 +44,10 @@ component), `theme.js` (applies the theme before the first paint) and
   merging is a scan and a tap; a link under New session (an icon with the
   count on phones) leads there. Permissions lists the tool calls sessions
   wait to be allowed to make, oldest first, each answered in place
-  (Allow, Always allow, Deny with a note); a link under Pull requests
-  leads there, on phones a link in the amber "Needs you" card (the phone
-  header has no room for another icon). The same card sits above the
-  message box of the session that asks.
+  (Allow, Always allow, Deny with a note); a link in the amber "Needs
+  you" card leads there while something waits, on desktop also one in the
+  sidebar's foot. The same card sits above the message box of the session
+  that asks.
   Board is the fleet's tasks and threads as plain lists by what each needs
   (needs an answer, in work, ready, waiting, threads; finished folded), no
   columns to drag: agents move the tasks, people answer and assign. Three
@@ -65,8 +65,9 @@ component), `theme.js` (applies the theme before the first paint) and
   most first. Cache reads are 10 to 50 times as many, so they stand beside
   as text and are never drawn on the same scale. One measure, one neutral
   colour: colours mean states here. The bar under the pointer is read out
-  in the line above the chart, no tooltip. The link has no count; phones
-  get there from Devices, the chat's "…" and Search.
+  in the line above the chart, no tooltip. Its link is in the sidebar's
+  foot, without a count; phones get there from Devices, the chat's "…" and
+  Search.
   Search (Ctrl/Cmd+K) is a dialog over any view: sessions, folders and
   views in one list, best match first; it answers within a frame, so it
   works on a text made once per session, not on the rows.
@@ -78,8 +79,11 @@ component), `theme.js` (applies the theme before the first paint) and
   The sidebar's foot lists the machines, one a line: dot, name, a small
   load bar (orange past one task per CPU, red past 1.5), or why it is out
   of reach; past four machines the last line counts the rest with their
-  dots. Its "Machines" header folds the list away like the folder groups
-  (kept per browser); folded, the header keeps a dot for each machine.
+  dots. Under them Permissions (amber count while something waits) and
+  Tokens share one line: they are opened now and then, so they don't take
+  room from the sessions. The "Machines" header folds all of it away like
+  the folder groups (kept per browser). It starts folded; the header then
+  keeps a dot for each machine.
   Everywhere else a machine is a dot with its name.
 
 ## Visual system
