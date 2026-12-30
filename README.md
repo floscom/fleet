@@ -1512,10 +1512,22 @@ Honest limits:
 
 An adapter tells fleet how to launch one agent CLI and how to turn its hook
 events into agent states. v1 ships `claude` (Claude Code), `codex` (Codex
-CLI), `gemini` (Gemini CLI) and `shell` (your login shell, no status). See
+CLI), `gemini` (Gemini CLI), `agy` (Antigravity CLI) and `shell` (your
+login shell, no status). See
 [internal/adapter/README.md](internal/adapter/README.md) for how to write
-one, and for what was verified about the Claude Code, Codex and Gemini
-hook behaviour.
+one, and for what was verified about the Claude Code, Codex, Gemini and
+Antigravity behaviour.
+
+Antigravity reports its state through its status line, which fleet sets for
+its own sessions only, so nothing is written into `~/.gemini`. A status
+line of your own goes on showing. In a root added with `--trust`, fleet
+names the folder as trusted for that launch. Its shared skills folder is
+`~/.agents/skills`, and resuming a session is not supported yet.
+
+Signed out, the session shows the sign-in card like the others. `agy` saves
+the login of a sign-in over SSH in a file, and reads that file only when it
+again sees an SSH session: a daemon started without one (as a service, say)
+asks you to sign in once more.
 
 Gemini CLI has no per-launch way to add hooks, so fleet installs an
 extension, `~/.gemini/extensions/fleet`, the first time it starts Gemini.

@@ -105,7 +105,7 @@ Shared helpers:
     (parse them back), and `HandleHook` with payloads captured from the
     real CLI.
 
-## Verified agent behaviour (claude 2.1.280, codex 0.154.0, gemini 0.66.0)
+## Verified agent behaviour (claude 2.1.280, codex 0.154.0, gemini 0.66.0, agy 1.6.6)
 
 ### Claude Code
 
@@ -195,3 +195,32 @@ Shared helpers:
 - Transcripts are JSONL in `~/.gemini/tmp/<project>/chats/`. A record
   whose `id` was written before replaces it: an answer is written once
   with its text, then again as each tool call finishes.
+
+### Antigravity CLI
+
+- Hooks (`hooks.json` in `~/.gemini/config/`, a workspace's `.agents/` or a
+  plugin) report `PreInvocation`, `PreToolUse`, `PostToolUse` and `Stop`,
+  but a refused permission or an interrupted turn fires no `Stop`, and no
+  hook marks a permission dialog. `SessionStart` does not fire on a resume,
+  and subagents fire their own (`conversationId` differs from
+  `rootConversationId`). fleet uses no hooks.
+- The status line command (`statusLine.command`) gets JSON on stdin on
+  every change: `agent_state`, `tool_confirmation_pending`,
+  `conversation_id`, `transcript_path`, `subagents`. It covers the cases the
+  hooks miss. A question (`ask_question`) shows only as `tool_use`; the
+  pending call is already in the transcript.
+- `--settings <json>` sets `statusLine` and `trustedWorkspaces` for one
+  launch and saves neither. A trusted folder does not cover its subfolders.
+- `--no-server` keeps the CLI from attaching to a shared server, so the
+  status line command and the agent's shell get the session's environment.
+- `transcript_full.jsonl` (beside the reported `transcript.jsonl`) has one
+  step a line with `step_index`; the results of the tool calls of the reply
+  at step N are steps N+1, N+2, ... Replies carry `model` and token counts.
+  A step the user stopped has status `CANCELED`.
+- With `toolPermission` at its default, a `PreToolUse` hook printing `{}`
+  did not skip the permission prompt, though the docs say a missing
+  `decision` means `allow`.
+- The login is a file under `~/.gemini/antigravity-cli/` when signed in over
+  SSH; without `SSH_CONNECTION` the CLI does not read it (Linux).
+- `reviewing` is a documented `agent_state` not seen here; fleet treats it
+  as `needs input`.

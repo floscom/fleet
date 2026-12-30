@@ -119,9 +119,9 @@
     return s;
   }
   const icon = (name, cls) => svgUse('#i-' + name, 'i' + (cls ? ' ' + cls : ''));
-  const LOGOS = { claude: 'claude', codex: 'codex', gemini: 'gemini', shell: 'shell' };
+  const LOGOS = { claude: 'claude', codex: 'codex', gemini: 'gemini', agy: 'agy', shell: 'shell' };
   // AGENT_NAMES are the agent CLIs' short names, for sentences.
-  const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+  const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', agy: 'Antigravity' };
   const logo = (adapter, cls) => svgUse('#logo-' + (LOGOS[adapter] || 'shell'), 'logo logo-' + (LOGOS[adapter] || 'shell') + (cls ? ' ' + cls : ''));
 
   function iconBtn(name, label, onclick, o = {}) {
@@ -9470,7 +9470,7 @@
     }
     const ok = (id) => list.some((a) => a.id === id && a.available);
     if (ok(launch.adapter)) return;
-    launch.adapter = ['claude', 'codex', 'gemini'].find(ok) || (list.find((a) => a.available) || {}).id || '';
+    launch.adapter = ['claude', 'codex', 'gemini', 'agy'].find(ok) || (list.find((a) => a.available) || {}).id || '';
   }
 
   function renderLaunch() {
