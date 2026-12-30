@@ -160,7 +160,11 @@ func tailnetStatus(ctx context.Context) (self []string, peers []tailnetPeer) {
 		if err != nil {
 			continue
 		}
-		if out, err = exec.CommandContext(ctx, path, "status", "--json").Output(); err == nil {
+		cmd := exec.CommandContext(ctx, path, "status", "--json")
+		// The macOS app's binary is its GUI too: without a shell's
+		// environment (under launchd) it does not act as the CLI unless told.
+		cmd.Env = append(cmd.Environ(), "TAILSCALE_BE_CLI=1")
+		if out, err = cmd.Output(); err == nil {
 			break
 		}
 		if ctx.Err() != nil {
