@@ -531,6 +531,26 @@ type Peer struct {
 	// advertise one.
 	WebPort int  `json:"webPort"`
 	Self    bool `json:"self"`
+	// Via is the network requests to it take: viaLocal, viaTailnet, or ""
+	// when that is not known.
+	Via string `json:"via,omitempty"`
+}
+
+// The networks between two machines (Peer.Via).
+const (
+	viaLocal   = "local"
+	viaTailnet = "tailnet"
+)
+
+// viaAddr is the network the address a of p is on.
+func (p Peer) viaAddr(a string) string {
+	switch {
+	case discovery.IsTailnet(a):
+		return viaTailnet
+	case p.Via == viaLocal:
+		return viaLocal
+	}
+	return ""
 }
 
 // Root is an allowed folder.
@@ -1175,6 +1195,7 @@ func (h *hub) updatePeersLocked(found []discovery.Found) {
 		seen[key] = true
 		h.peerSet[key] = &peerEntry{peer: Peer{
 			ID: f.ServerID, Name: f.Name, Host: f.Host, Addrs: nonNil(f.Addrs), Port: f.Port, WebPort: f.WebPort,
+			Via: viaOf(f),
 		}}
 	}
 	for key, e := range h.peerSet {
@@ -1184,6 +1205,33 @@ func (h *hub) updatePeersLocked(found []discovery.Found) {
 			}
 		}
 	}
+}
+
+// viaOf is the Peer.Via of a daemon found.
+func viaOf(f discovery.Found) string {
+	switch {
+	case f.Local:
+		return viaLocal
+	case len(f.Addrs) > 0 && discovery.IsTailnet(f.Addrs[0]):
+		return viaTailnet
+	}
+	return ""
+}
+
+// leftNetwork puts addr, where peer id no longer answers, behind its other
+// addresses until a browse finds it on this machine's network again: the
+// next requests go straight to the tailnet.
+func (h *hub) leftNetwork(id, addr string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e, ok := h.peerSet[id]
+	if !ok || e.peer.Via != viaLocal || e.peer.Addrs[0] != addr {
+		return
+	}
+	p := e.peer
+	p.Addrs = append(slices.Clone(p.Addrs[1:]), addr)
+	p.Via = viaOf(discovery.Found{Addrs: p.Addrs})
+	h.peerSet[id] = &peerEntry{peer: p, misses: e.misses}
 }
 
 // freshPeers brings the peer list up to date for a request that needs it

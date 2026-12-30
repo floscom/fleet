@@ -266,6 +266,11 @@ message AuthRequest {
 
 message AuthResponse {
   string device_name = 1;
+  // Where this daemon takes connections, as "ip:port": on the networks its
+  // machine is on first, then on its tailnet. Empty when it listens on one
+  // address only. A client that is on one of those networks connects there
+  // the next time, which is faster than over the tailnet.
+  repeated string addrs = 2;
 }
 
 message Ping {}

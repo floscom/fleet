@@ -399,6 +399,11 @@ func (s *Server) apiHello(w http.ResponseWriter, r *http.Request) {
 	if _, port, err := net.SplitHostPort(info.Listen); err == nil {
 		h.Port, _ = strconv.Atoi(port)
 	}
+	// Only the tailnet learns this machine's other addresses: one of them
+	// may be on a network the asker is on too, which is the faster way.
+	if ip, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && discovery.IsTailnet(ip) {
+		h.Addrs = discovery.OwnAddrs()
+	}
 	writeJSON(w, http.StatusOK, h)
 }
 

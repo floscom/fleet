@@ -51,8 +51,10 @@ func Code(err error) fleetv1.ErrorCode {
 
 // Client is one connection to a fleet daemon.
 type Client struct {
-	conn   *wire.Conn
-	hello  *fleetv1.ServerHello
+	conn  *wire.Conn
+	hello *fleetv1.ServerHello
+	// addrs is where a remote daemon says it takes connections.
+	addrs  []string
 	nextID atomic.Uint64
 	done   chan struct{}
 

@@ -375,7 +375,7 @@ func remoteFake(t *testing.T, code string, tamper bool) (addr string, srv *ident
 			mu.Lock()
 			authed[conn] = true
 			mu.Unlock()
-			reply(conn, m.Id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Auth{Auth: &fleetv1.AuthResponse{DeviceName: "dev"}}})
+			reply(conn, m.Id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Auth{Auth: &fleetv1.AuthResponse{DeviceName: "dev", Addrs: []string{"100.79.0.1:7420"}}}})
 		case *fleetv1.ClientMessage_Ping:
 			mu.Lock()
 			ok := authed[conn]

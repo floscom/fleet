@@ -71,7 +71,8 @@ component), `theme.js` (applies the theme before the first paint) and
   works on a text made once per session, not on the rows.
   Devices holds a network map, machines (health, plan usage, folders) and
   paired apps. The map is a Mermaid chart of this machine, the machines it
-  sees (over LAN or Tailscale, paired or not) and the paired apps; a hidden
+  sees (each line names the network in use: LAN before Tailscale; paired or
+  not) and the paired apps; a hidden
   frame with its own policy draws it and the page shows it as an image.
   The sidebar's foot lists the machines, one a line: dot, name, a small
   load bar (orange past one task per CPU, red past 1.5), or why it is out

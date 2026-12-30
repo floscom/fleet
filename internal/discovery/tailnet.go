@@ -32,6 +32,9 @@ type Hello struct {
 	Port int `json:"port"`
 	// Web is the dashboard's port.
 	Web int `json:"web"`
+	// Addrs are the machine's addresses (OwnAddrs), told only to askers on
+	// the tailnet: one of them may be on a network the asker is on too.
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // tailscaleBins are tried in order: the CLI on PATH, then the one inside
@@ -57,14 +60,7 @@ func BrowseTailnet(ctx context.Context, timeout time.Duration, webPorts []int) (
 	if len(peers) == 0 {
 		return nil, nil
 	}
-	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy:             nil,
-			DialContext:       (&net.Dialer{Timeout: timeout / 2}).DialContext,
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := helloClient(timeout / 2)
 	var (
 		mu  sync.Mutex
 		out []Found
@@ -93,24 +89,24 @@ func BrowseTailnet(ctx context.Context, timeout time.Duration, webPorts []int) (
 	return Merge(out), nil
 }
 
+// helloClient is the HTTP client for hellos: no proxy from the environment,
+// no redirects, dials within timeout.
+func helloClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:             nil,
+			DialContext:       (&net.Dialer{Timeout: timeout}).DialContext,
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // probe asks p for a hello on port, at its first address (Tailscale
 // routes every one of them alike).
 func probe(ctx context.Context, client *http.Client, p tailnetPeer, port int) (Found, bool) {
-	url := "http://" + net.JoinHostPort(p.Addrs[0], strconv.Itoa(port)) + HelloPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return Found{}, false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return Found{}, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Found{}, false
-	}
-	var h Hello
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h); err != nil || h.V != 1 || h.ID == "" {
+	h, ok := askHello(ctx, client, p.Addrs[0], port)
+	if !ok {
 		return Found{}, false
 	}
 	name := truncate(h.Name, maxTXTValue)
@@ -119,8 +115,30 @@ func probe(ctx context.Context, client *http.Client, p tailnetPeer, port int) (F
 	}
 	return Found{
 		Instance: name, ServerID: h.ID, Name: name, Host: p.Host,
-		Addrs: p.Addrs, Port: h.Port, WebPort: port,
+		Addrs: p.Addrs, Port: h.Port, WebPort: port, own: h.Addrs[:min(len(h.Addrs), 2*maxOwnAddrs)],
 	}, true
+}
+
+// askHello gets the hello of the daemon whose dashboard is at addr and port.
+func askHello(ctx context.Context, client *http.Client, addr string, port int) (Hello, bool) {
+	url := "http://" + net.JoinHostPort(addr, strconv.Itoa(port)) + HelloPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return Hello{}, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Hello{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Hello{}, false
+	}
+	var h Hello
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h); err != nil || h.V != 1 || h.ID == "" {
+		return Hello{}, false
+	}
+	return h, true
 }
 
 // TailnetAddr returns this machine's address on its tailnet (IPv4 if it has
@@ -188,8 +206,9 @@ func parseStatus(b []byte) (self []string, peers []tailnetPeer) {
 }
 
 // BrowseAll finds daemons via mDNS and on the tailnet at once (see
-// BrowseTailnet for webPorts). mDNS errors are returned only when the
-// tailnet found nothing either.
+// BrowseTailnet for webPorts), and then which of them are on a network this
+// machine is on too: their addresses there go first (preferLocal). mDNS
+// errors are returned only when the tailnet found nothing either.
 func BrowseAll(ctx context.Context, timeout time.Duration, webPorts []int) ([]Found, error) {
 	var (
 		lan, tn []Found
@@ -209,12 +228,14 @@ func BrowseAll(ctx context.Context, timeout time.Duration, webPorts []int) ([]Fo
 	if lanErr != nil && len(tn) == 0 {
 		return nil, lanErr
 	}
-	return Merge(lan, tn), nil
+	found := Merge(lan, tn)
+	preferLocal(ctx, found, LocalNets())
+	return found, ctx.Err()
 }
 
 // Merge unions lists of found daemons by ServerID (entries without one by
 // instance name), keeping the first-seen fields and uniting addresses in
-// first-seen order, so LAN addresses given first are tried first.
+// first-seen order.
 func Merge(lists ...[]Found) []Found {
 	var out []Found
 	at := map[string]int{}
@@ -226,6 +247,7 @@ func Merge(lists ...[]Found) []Found {
 			}
 			if i, dup := at[key]; dup {
 				out[i].Addrs = mergeAddrs(out[i].Addrs, f.Addrs)
+				out[i].own = mergeAddrs(out[i].own, f.own)
 				if out[i].WebPort == 0 {
 					out[i].WebPort = f.WebPort
 				}

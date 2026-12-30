@@ -86,10 +86,14 @@ How to use it:
 - The default listener is IPv4 only (`0.0.0.0:7420`). Prefer the IPv4
   addresses of a resolved service. The Go client drops IPv6 link-local
   addresses because mDNS answers carry no zone.
-- For a paired server, first try the last address that worked. If that
-  fails, browse for a service whose TXT `id` equals the stored server id and
-  try its addresses. Update the stored address when one works. This is what
-  `client.Connect` does.
+- For a paired server, first try the addresses it named the last time
+  (`AuthResponse.addrs`) that are on a network this device is on, then the
+  last address that worked, then the Tailscale ones it named (100.64.0.0/10,
+  fd7a:115c:a1e0::/48). Start each about 300 ms after the one before and
+  keep the first that connects: the pin makes a wrong machine harmless. If
+  all fail, browse for a service whose TXT `id` equals the stored server id
+  and try its addresses. Update the stored address when one works. This is
+  what `client.Connect` does.
 
 On Apple platforms:
 
@@ -481,7 +485,8 @@ Client                                                   Daemon
   |---- ClientMessage{id:1, auth: AuthRequest{               |
   |        device_id, signature}} -------------------------->|
   |                              look up device, verify sig |
-  |<--- ServerMessage{id:1, auth: AuthResponse{device_name}}-|
+  |<--- ServerMessage{id:1, auth: AuthResponse{device_name,   |
+  |        addrs}} ------------------------------------------|
 ```
 
 ```
@@ -639,7 +644,7 @@ Errors marked *(any)* can come from almost every request:
 |---------|----------|------------------|
 | `Ping` | `Pong` | Allowed before authentication. Never fails. |
 | `PairRequest` | `PairResponse` | Section 7. `INVALID_ARGUMENT` (key size), `PAIRING_FAILED`, `UNAUTHENTICATED` on the local socket. |
-| `AuthRequest` | `AuthResponse{device_name}` | Section 8. `UNAUTHENTICATED`, also on the local socket. |
+| `AuthRequest` | `AuthResponse{device_name, addrs}` | Section 8. `UNAUTHENTICATED`, also on the local socket. |
 
 ### Daemon, adapters, roots
 

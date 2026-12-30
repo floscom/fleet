@@ -92,7 +92,7 @@ func DialRemote(ctx context.Context, addr string, known identity.KnownServer, de
 	if deviceID == "" {
 		deviceID = dev.ID
 	}
-	_, err = unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_Auth{Auth: &fleetv1.AuthRequest{
+	auth, err := unary(ctx, c, &fleetv1.ClientMessage{Msg: &fleetv1.ClientMessage_Auth{Auth: &fleetv1.AuthRequest{
 		DeviceId:  deviceID,
 		Signature: dev.Sign(hello.Nonce, fp),
 	}}}, (*fleetv1.ServerMessage).GetAuth)
@@ -100,6 +100,7 @@ func DialRemote(ctx context.Context, addr string, known identity.KnownServer, de
 		c.Close()
 		return nil, fmt.Errorf("authenticate with %s: %w", known.Name, err)
 	}
+	c.addrs = auth.GetAddrs()
 	return c, nil
 }
 

@@ -90,6 +90,12 @@ type Found struct {
 	// WebPort is the web dashboard's port on the same host, 0 if not
 	// advertised.
 	WebPort int
+	// Local means it answered at Addrs[0], on a network this machine is on
+	// too (BrowseAll).
+	Local bool
+	// own are the addresses it told of itself (Hello.Addrs), not all of
+	// them reachable from here.
+	own []string
 }
 
 // Browse collects daemons answering within timeout, de-duplicated by ServerID.

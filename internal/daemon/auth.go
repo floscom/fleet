@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"crypto/ed25519"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
 	fleetv1 "fleet/gen/fleetv1"
 	"fleet/internal/adapter"
+	"fleet/internal/discovery"
 	"fleet/internal/identity"
 )
 
@@ -93,7 +96,23 @@ func (c *conn) handleAuth(id uint64, req *fleetv1.AuthRequest) error {
 	}
 	d.devices.Touch(dev.ID, time.Now())
 	d.log.Debug("device authenticated", "device", dev.ID, "name", dev.Name)
-	return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Auth{Auth: &fleetv1.AuthResponse{DeviceName: dev.Name}}})
+	return c.reply(id, &fleetv1.ServerMessage{Msg: &fleetv1.ServerMessage_Auth{Auth: &fleetv1.AuthResponse{DeviceName: dev.Name, Addrs: d.ownAddrs()}}})
+}
+
+// ownAddrs is where this daemon takes TLS connections, for a paired device
+// that is on the same network the next time (client.Connect).
+func (d *daemon) ownAddrs() []string {
+	if d.tlsAddr == nil || !d.tlsAddr.IP.IsUnspecified() {
+		return nil // bound to one address, which the device used
+	}
+	v4 := d.tlsAddr.IP.To4() != nil // 0.0.0.0 takes no IPv6
+	var out []string
+	for _, a := range discovery.OwnAddrs() {
+		if ip := net.ParseIP(a); ip != nil && (ip.To4() != nil || !v4) {
+			out = append(out, net.JoinHostPort(a, strconv.Itoa(d.tlsAddr.Port)))
+		}
+	}
+	return out
 }
 
 // authenticate marks the connection as deviceID's, then re-checks that the

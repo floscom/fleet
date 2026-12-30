@@ -179,7 +179,10 @@ prints the command with the server's Tailscale address, so the laptop can
 pair from any network.
 
 `-H` (or `FLEET_HOST`) takes a paired server's name, id prefix or
-address. Without it, commands talk to the local daemon.
+address. Without it, commands talk to the local daemon. The server tells
+its addresses on each connection, so the next one goes over the local
+network when both machines are on the same one, else to the address it was
+paired at or its Tailscale one.
 
 ## Commands
 
@@ -215,7 +218,7 @@ address. Without it, commands talk to the local daemon.
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
-| `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Up to 4 GB each; sent gzipped when that makes a file clearly smaller (text, code, binaries, not videos or archives) and that machine's fleet is new enough. Not from Docker-sandboxed agents yet. |
+| `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Up to 4 GB each; sent gzipped when that makes a file clearly smaller (text, code, binaries, not videos or archives) and that machine's fleet is new enough. Goes over the local network when both machines are on the same one, else over the tailnet (VIA in `fleet machines`). Not from Docker-sandboxed agents yet. |
 | `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`, `fleet-board`), `add` installs it on this machine and `rm` turns it off there. |
 | `fleet team [ls]` / `team create <hub> <name>` / `team invite` / `team join <invite>` / `team publish <skill>` / `team subscribe <member>/<skill\|*>` / ... | Share skills with other people's fleets in a [team](#teams): members, invites, publishing, subscriptions, pins (`fleet team --help`). |
 | `fleet hub [--autocert DOMAIN \| --listen ADDR]` / `hub code` | Run a [team hub](#running-a-team-hub), or print a one-time team creation code from it. |
@@ -1140,9 +1143,11 @@ if fleet already runs). From then on, any of their dashboards lists all of
 their sessions, starts sessions on any of them, and browses/adds roots on
 all of them from Devices — found via mDNS on the LAN and, with
 [Tailscale](https://tailscale.com) running, across the tailnet too (their
-dashboard must be reachable on its LAN or tailnet address). No pairing is
-needed for this; `fleet pair`/`connect` is only for the CLI and native
-apps talking to a daemon over TLS.
+dashboard must be reachable on its LAN or tailnet address). Two machines on
+the same network talk over it, also when only the tailnet told them of each
+other; else the tailnet carries it. No pairing is needed for this;
+`fleet pair`/`connect` is only for the CLI and native apps talking to a
+daemon over TLS.
 
 How it works: the browser only ever talks to the dashboard it opened. That
 daemon asks another one for a nonce and signs the request with the fleet
@@ -1159,7 +1164,16 @@ the session routes and speech to text are forwarded.
   shell on every machine holding it. Treat it like an SSH key that opens
   all of them.
 - Inter-daemon requests are signed but sent over plain HTTP, so folder
-  listings, conversations and what you type can be read on the wire.
+  listings, conversations and what you type can be read on the wire. The
+  tailnet encrypts them, a local network does not.
+- **Local network first.** Every 10 seconds while a dashboard is open, and
+  before each `fleet cp` or `fleet msg --machine` otherwise, a daemon asks
+  the others at their addresses on the networks it is on itself (over the
+  tailnet they tell each other which those are). Only one that answers with
+  its own id is used, before the tailnet address; once it stops answering,
+  the tailnet takes over. `fleet machines` shows the way in use under VIA,
+  `fleet cp` the one a file took. Both machines need a fleet that knows
+  this.
 
 ### Shared skills
 

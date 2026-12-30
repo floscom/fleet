@@ -27,6 +27,8 @@ type sentFile struct {
 	// Dir is the folder the file went to when one was asked for; "" from
 	// a machine too old for --to, which kept it in its upload folder.
 	Dir string `json:"dir"`
+	// Via is the network it went over: "local", "tailnet" or "".
+	Via string `json:"via"`
 }
 
 // peerInfo is a fleet daemon on the network, as GET /api/peers lists it
@@ -38,6 +40,18 @@ type peerInfo struct {
 	Addrs   []string `json:"addrs"`
 	WebPort int      `json:"webPort"`
 	Self    bool     `json:"self"`
+	Via     string   `json:"via"`
+}
+
+// viaText names the network a machine is reached over (peerInfo.Via).
+func viaText(via string) string {
+	switch via {
+	case "local":
+		return "local network"
+	case "":
+		return "-"
+	}
+	return via
 }
 
 func newCopyCmd() *cobra.Command {
@@ -49,7 +63,8 @@ func newCopyCmd() *cobra.Command {
 		Long: `cp sends files of this machine to another machine of the fleet, daemon to
 daemon: name it as fleet machines lists it (its name, host name or the
 start of its id). Both machines must hold the same fleet key (fleet start
---join KEY) and have their dashboard on the network.
+--join KEY) and have their dashboard on the network. When both are on the
+same network the files go over it, else over the tailnet.
 
 There the files land in fleet's upload folder (kept 30 days), or with
 --to in a folder of your choice, under their own names; a file of the
@@ -101,7 +116,11 @@ apply.`,
 				if err != nil {
 					return fmt.Errorf("%s: %w", filepath.Base(p), err)
 				}
-				fmt.Fprintf(out, "sent %s to %s: %s (%s)\n", filepath.Base(p), r.Name, r.Path, bytesIEC(uint64(r.Size)))
+				how := bytesIEC(uint64(r.Size))
+				if r.Via != "" {
+					how += " over the " + viaText(r.Via)
+				}
+				fmt.Fprintf(out, "sent %s to %s: %s (%s)\n", filepath.Base(p), r.Name, r.Path, how)
 				if to != "" && r.Dir == "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "fleet: %s is too old for --to: it kept the file in its upload folder\n", r.Name)
 				}
@@ -119,7 +138,8 @@ func newMachinesCmd() *cobra.Command {
 		Short: "List the fleet's machines that fleet cp can send files to",
 		Long: `machines lists the fleet daemons this machine's daemon sees on the LAN
 and the tailnet, this one first. SEND tells whether fleet cp can reach a
-machine: it needs its dashboard on the network.`,
+machine: it needs its dashboard on the network. VIA is the way there: the
+local network when both machines are on the same one, else the tailnet.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := localOnly("fleet machines"); err != nil {
@@ -135,14 +155,14 @@ machine: it needs its dashboard on the network.`,
 				return err
 			}
 			out := cmd.OutOrStdout()
-			t := newTable(out, "NAME", "ID", "HOST", "SEND")
+			t := newTable(out, "NAME", "ID", "HOST", "SEND", "VIA")
 			for _, p := range r.Peers {
 				name, send := orDash(p.Name), yesNo(p.WebPort != 0 && len(p.Addrs) > 0)
 				if p.Self {
 					name += " (this machine)"
 					send = "-"
 				}
-				t.row(name, orDash(shortID(p.ID)), orDash(p.Host), send)
+				t.row(name, orDash(shortID(p.ID)), orDash(p.Host), send, viaText(p.Via))
 			}
 			t.flush()
 			if !r.Complete {

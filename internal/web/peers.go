@@ -6,8 +6,9 @@ package web
 // with `fleet start --join KEY`) trust each other's dashboards: the browser
 // asks its own daemon for /api/hosts/{id}/..., and that daemon signs the
 // request with the key and sends it to daemon {id}, found on the LAN via
-// mDNS or on the tailnet (discovery.BrowseAll). The key itself never
-// crosses the network.
+// mDNS or on the tailnet (discovery.BrowseAll). Between machines on one
+// network it goes over that network, else over the tailnet. The key itself
+// never crosses the network.
 //
 // A signed request is a normal admin request with
 //
@@ -55,6 +56,10 @@ const (
 	// alone may take adaptersTimeout); see forwardTimeout.
 	peerTimeout     = 15 * time.Second
 	peerDialTimeout = 2 * time.Second
+	// localNonceTimeout replaces it for a daemon on this machine's own
+	// network: it answers at once there, or has left, and the tailnet is
+	// next.
+	localNonceTimeout = time.Second
 	// maxPeerReply caps a reply relayed from another daemon.
 	maxPeerReply = 24 << 20 // a file of a session is up to maxFile, in base64
 )
@@ -160,8 +165,9 @@ func (s *Server) apiNonce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "too many requests")
 		return
 	}
+	// id: who answers, since an address may have gone to another machine.
 	// accept: uploads may come gzipped (compress.go).
-	writeJSON(w, http.StatusOK, map[string]string{"nonce": nonce, "accept": "gzip"})
+	writeJSON(w, http.StatusOK, map[string]string{"nonce": nonce, "id": s.opts.Source.Info().ID, "accept": "gzip"})
 }
 
 // isPeerRequest reports whether r claims to be signed with the fleet key.
@@ -470,18 +476,31 @@ func readReply(resp *http.Response) (int, []byte, error) {
 }
 
 // forwardOpen is forwardBody with extra request headers, returning the
-// reply unread: the caller closes its body.
+// reply unread: the caller closes its body. p's addresses are in the order
+// to try them, one on this machine's own network first.
 func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri string, body outBody, extra http.Header) (*http.Response, error) {
 	var lastErr error
-	for _, a := range p.Addrs {
+	for i, a := range p.Addrs {
 		base := "http://" + net.JoinHostPort(a, strconv.Itoa(p.WebPort))
-		nonce, takesGzip, err := s.peerNonce(ctx, base)
+		nctx, cancel := ctx, context.CancelFunc(func() {})
+		if i == 0 && p.Via == viaLocal && len(p.Addrs) > 1 {
+			nctx, cancel = context.WithTimeout(ctx, localNonceTimeout)
+		}
+		nonce, takesGzip, err := s.peerNonce(nctx, base, p.ID)
+		cancel()
 		if err != nil {
-			if errors.Is(err, errNotJoined) || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return nil, err
 			}
-			lastErr = err
-			continue // address not reachable from here: try the next one
+			// Not reachable from here, or someone else's by now: try the
+			// next one. That p has another key is what to tell, if so.
+			if !errors.Is(lastErr, errNotJoined) {
+				lastErr = err
+			}
+			if i == 0 && p.Via == viaLocal {
+				s.hub.leftNetwork(p.ID, a)
+			}
+			continue
 		}
 		req, err := http.NewRequestWithContext(ctx, method, base+uri, body.r)
 		if err != nil {
@@ -525,13 +544,16 @@ func (s *Server) forwardOpen(ctx context.Context, p Peer, key, method, uri strin
 	if lastErr == nil {
 		lastErr = errors.New("no address")
 	}
+	if errors.Is(lastErr, errNotJoined) {
+		return nil, lastErr
+	}
 	return nil, fmt.Errorf("%w: %w", errUnreachable, lastErr)
 }
 
-// peerNonce gets a nonce from the dashboard at base, and whether it takes
-// uploads gzipped. A daemon without a fleet key, or older than fleet keys,
-// gives errNotJoined.
-func (s *Server) peerNonce(ctx context.Context, base string) (nonce string, takesGzip bool, err error) {
+// peerNonce gets a nonce from the dashboard of daemon id at base, and
+// whether it takes uploads gzipped. A daemon without a fleet key, or older
+// than fleet keys, gives errNotJoined.
+func (s *Server) peerNonce(ctx context.Context, base, id string) (nonce string, takesGzip bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/nonce", nil)
 	if err != nil {
 		return "", false, err
@@ -548,9 +570,12 @@ func (s *Server) peerNonce(ctx context.Context, base string) (nonce string, take
 	default:
 		return "", false, fmt.Errorf("nonce: status %d", resp.StatusCode)
 	}
-	var v struct{ Nonce, Accept string }
+	var v struct{ Nonce, ID, Accept string }
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&v); err != nil || v.Nonce == "" {
 		return "", false, errors.New("nonce: bad reply")
+	}
+	if v.ID != "" && v.ID != id { // "" from an older daemon
+		return "", false, errors.New("another machine answers there")
 	}
 	return v.Nonce, v.Accept == "gzip", nil
 }

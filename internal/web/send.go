@@ -8,8 +8,8 @@ package web
 // browser only names it and picks the destination.
 //
 //	POST /api/agents/{id}/send   {"path": "...", "host": "<peer id>"}
-//	  -> {"host", "name", "path", "size"}: the peer's id and name, and
-//	     where it kept the file.
+//	  -> {"host", "name", "path", "size", "via"}: the peer's id and name,
+//	     where it kept the file, and the network it went over (Peer.Via).
 //
 // `fleet cp` (an agent's way to hand a file to another machine) asks for
 // any file of this machine instead, naming the peer as a person would:
@@ -135,7 +135,8 @@ func (s *Server) apiPeers(w http.ResponseWriter, r *http.Request) {
 
 // sendFile streams the regular file p to peer's /api/uploads, into dir
 // there ("" = its upload dir), and answers {"host", "name", "path",
-// "size", "dir"}: the peer's id and name, and where it kept the file.
+// "size", "dir", "via"}: the peer's id and name, where it kept the file,
+// and the network it went over.
 func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, p string, peer Peer, dir string) {
 	name := peer.Name
 	if name == "" {
@@ -185,7 +186,17 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, p string, peer
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), uploadTimeout)
 	defer cancel()
-	status, reply, err := s.forwardBody(ctx, peer, key, http.MethodPost, uri, fileBody(f, fi.Size(), h.Sum(nil)))
+	var (
+		status int
+		reply  []byte
+		via    string
+	)
+	resp, err := s.forwardOpen(ctx, peer, key, http.MethodPost, uri, fileBody(f, fi.Size(), h.Sum(nil)), nil)
+	if err == nil {
+		via = peer.viaAddr(resp.Request.URL.Hostname())
+		status, reply, err = readReply(resp)
+		resp.Body.Close()
+	}
 	switch {
 	case errors.Is(err, errNotJoined) || status == http.StatusUnauthorized:
 		writeJSON(w, http.StatusForbidden, map[string]any{
@@ -209,6 +220,6 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, p string, peer
 			writeError(w, http.StatusBadGateway, "bad reply from "+name)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"host": peer.ID, "name": name, "path": up.Path, "size": up.Size, "dir": up.Dir})
+		writeJSON(w, http.StatusOK, map[string]any{"host": peer.ID, "name": name, "path": up.Path, "size": up.Size, "dir": up.Dir, "via": via})
 	}
 }

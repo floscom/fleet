@@ -162,6 +162,9 @@ type KnownServer struct {
 	Address  string    `json:"address"`   // last known host:port
 	DeviceID string    `json:"device_id"` // id the server assigned us
 	PairedAt time.Time `json:"paired_at"`
+	// Addrs is where the server said it takes connections (ip:port), on
+	// its own networks and its tailnet.
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // minPrefix is the shortest id prefix ServerStore.Find accepts.

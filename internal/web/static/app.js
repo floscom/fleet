@@ -10907,7 +10907,8 @@
     const words = [`This machine, ${self.name}.`];
     ms.filter((m) => m !== self).forEach((m, i) => {
       const addrs = (m.peer && m.peer.addrs) || [];
-      const via = [...new Set(addrs.map(netKind))].sort().join(' + ') || 'network';
+      // The network in use if the daemon knows it, else those it has addresses on.
+      const via = { local: 'LAN', tailnet: 'Tailscale' }[m.peer && m.peer.via] || [...new Set(addrs.map(netKind))].sort().join(' + ') || 'network';
       const state = MACHINE_STATE[m.state][1];
       const cls = m.state === 'joined' ? 'up' : m.state === 'not_joined' ? 'warn' : m.state === 'unreachable' ? 'bad' : 'off';
       lines.push(`  m${i}[${mmLabel(m.name, addrs.find((a) => netKind(a) === 'LAN') || addrs[0], phone && via, sessions(m) || state)}]:::${cls}`);

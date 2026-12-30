@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,6 +19,9 @@ import (
 const (
 	connectDialTimeout = 5 * time.Second
 	connectBrowseTime  = 2 * time.Second
+	// connectHeadStart is how long an address has to itself before the
+	// next one is tried beside it.
+	connectHeadStart = 300 * time.Millisecond
 )
 
 // IsLocal reports whether target selects the local daemon.
@@ -53,7 +58,9 @@ func FindServer(store *identity.ServerStore, target string) (identity.KnownServe
 
 // Connect dials the daemon selected by target: "" (or "local") is the local
 // socket; anything else names a paired server (name, id prefix or address).
-// If its last known address fails, the server is looked up via mDNS and the
+// If this machine is on one of the server's networks it goes over that,
+// else to its last known address, else over the tailnet (see routes). If
+// all fail, the server is looked up via mDNS and on the tailnet, and the
 // stored address is updated on success.
 func Connect(ctx context.Context, target string) (*Client, error) {
 	if IsLocal(target) {
@@ -72,9 +79,12 @@ func Connect(ctx context.Context, target string) (*Client, error) {
 		return nil, fmt.Errorf("load device key: %w", err)
 	}
 	var firstErr error
-	if known.Address != "" {
-		c, err := dialWithTimeout(ctx, known.Address, known, dev)
+	if addrs := routes(known, discovery.LocalNets()); len(addrs) > 0 {
+		c, err := dialFirst(ctx, addrs, func(ctx context.Context, addr string) (*Client, error) {
+			return dialWithTimeout(ctx, addr, known, dev)
+		})
 		if err == nil {
+			remember(store, known, c)
 			return c, nil
 		}
 		if !retryable(ctx, err) {
@@ -82,7 +92,9 @@ func Connect(ctx context.Context, target string) (*Client, error) {
 		}
 		firstErr = err
 	}
-	found, err := discovery.Browse(ctx, connectBrowseTime)
+	_, web, _ := net.SplitHostPort(config.DefaultWeb)
+	webPort, _ := strconv.Atoi(web)
+	found, err := discovery.BrowseAll(ctx, connectBrowseTime, []int{webPort})
 	if err != nil && firstErr == nil {
 		firstErr = err
 	}
@@ -100,6 +112,7 @@ func Connect(ctx context.Context, target string) (*Client, error) {
 				continue
 			}
 			known.Address = addr
+			known.Addrs = c.addrs
 			_ = store.Put(known) // best effort; the connection is good either way
 			return c, nil
 		}
@@ -108,6 +121,97 @@ func Connect(ctx context.Context, target string) (*Client, error) {
 		firstErr = errors.New("no address known")
 	}
 	return nil, fmt.Errorf("cannot reach %s: %w", known.Name, firstErr)
+}
+
+// remember stores where the server of c says it takes connections, if that
+// changed since the last time.
+func remember(store *identity.ServerStore, known identity.KnownServer, c *Client) {
+	if !slices.Equal(known.Addrs, c.addrs) {
+		known.Addrs = c.addrs
+		_ = store.Put(known) // best effort; the connection is good either way
+	}
+}
+
+// routes lists the addresses to reach known at from a machine on nets, best
+// first: those on one of nets, its last known address, its tailnet ones.
+// Its addresses on networks this machine is not on are left out: they are
+// other machines here, if anything.
+func routes(known identity.KnownServer, nets []netip.Prefix) []string {
+	var near, tailnet []string
+	for _, a := range append([]string{known.Address}, known.Addrs...) {
+		ip, _, err := net.SplitHostPort(a)
+		switch {
+		case err != nil:
+		case discovery.OnNets(ip, nets):
+			near = append(near, a)
+		case discovery.IsTailnet(ip):
+			tailnet = append(tailnet, a)
+		}
+	}
+	var out []string
+	for _, a := range slices.Concat(near, []string{known.Address}, tailnet) {
+		if a != "" && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// dialFirst dials addrs in order, each a little after the one before or as
+// soon as that one failed, and returns the first connection made; the
+// others are dropped. An answer that no other address would change
+// (retryable) ends it. When all fail, the error is the first one's.
+func dialFirst(ctx context.Context, addrs []string, dial func(context.Context, string) (*Client, error)) (*Client, error) {
+	type result struct {
+		i   int
+		c   *Client
+		err error
+	}
+	dctx, cancel := context.WithCancel(ctx)
+	results := make(chan result, len(addrs))
+	next, open := 0, 0
+	start := func() {
+		i := next
+		next++
+		open++
+		go func() {
+			c, err := dial(dctx, addrs[i])
+			results <- result{i, c, err}
+		}()
+	}
+	defer func() {
+		cancel()
+		go func(open int) {
+			for range open {
+				if r := <-results; r.c != nil {
+					r.c.Close()
+				}
+			}
+		}(open)
+	}()
+	errs := make([]error, len(addrs))
+	start()
+	timer := time.NewTimer(connectHeadStart)
+	defer timer.Stop()
+	for open > 0 {
+		select {
+		case r := <-results:
+			open--
+			if r.err == nil {
+				return r.c, nil
+			}
+			if !retryable(ctx, r.err) {
+				return nil, r.err
+			}
+			errs[r.i] = r.err
+		case <-timer.C:
+		}
+		if next < len(addrs) {
+			start()
+			timer.Reset(connectHeadStart)
+		}
+	}
+	return nil, errs[0]
 }
 
 func dialWithTimeout(ctx context.Context, addr string, known identity.KnownServer, dev *identity.Device) (*Client, error) {

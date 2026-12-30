@@ -78,6 +78,9 @@ type daemon struct {
 	// other machines go through it (bus.go). Set before anything is
 	// served.
 	web *web.Server
+	// tlsAddr is where paired devices connect, nil when that is off. Set
+	// before anything is served.
+	tlsAddr *net.TCPAddr
 
 	// sbMu guards the per-sandbox-dir caches: dirs Docker was shown to
 	// mount, and the fleet binary copied into each.
@@ -234,7 +237,8 @@ func Run(ctx context.Context, opts Options) error {
 			unixLn.Close()
 			return fmt.Errorf("listen %s: %w", listen, err)
 		}
-		tlsPort = ln.Addr().(*net.TCPAddr).Port
+		d.tlsAddr = ln.Addr().(*net.TCPAddr)
+		tlsPort = d.tlsAddr.Port
 		lns = append(lns, ln)
 		d.log.Info("listening", "tls", ln.Addr().String())
 	}

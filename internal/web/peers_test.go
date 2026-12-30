@@ -379,7 +379,7 @@ func TestHello(t *testing.T) {
 	if code := api(t, ts, "GET", discovery.HelloPath, "", "", &h); code != 200 {
 		t.Fatalf("hello: %d", code)
 	}
-	if want := (discovery.Hello{V: 1, ID: "b-id", Name: "studio", Port: 7420, Web: 7999}); h != want {
+	if want := (discovery.Hello{V: 1, ID: "b-id", Name: "studio", Port: 7420, Web: 7999}); !reflect.DeepEqual(h, want) {
 		t.Fatalf("got %+v, want %+v", h, want)
 	}
 	if code := api(t, ts, "POST", discovery.HelloPath, "", "", nil); code != http.StatusMethodNotAllowed {
