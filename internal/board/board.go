@@ -119,6 +119,8 @@ func (s *Store) Do(ctx context.Context, req *fleetv1.BoardRequest) (*fleetv1.Boa
 		resp, err = s.started(ctx, a, op.Started)
 	case *fleetv1.BoardRequest_File:
 		resp, err = s.fileOp(ctx, a, op.File)
+	case *fleetv1.BoardRequest_Progress:
+		resp, err = s.progressOp(ctx, a, op.Progress)
 	default:
 		return nil, errf(Invalid, "this board does not know the request (is its machine's fleet older?)")
 	}
@@ -696,6 +698,9 @@ func (s *Store) status() (*fleetv1.BoardStatus, error) {
 		for _, th := range st.Blocked {
 			th.Text = Title(th.Text)
 		}
+	}
+	if err := s.db.QueryRow("SELECT count(*) FROM progress").Scan(&st.Progress); err != nil {
+		return nil, err
 	}
 	st.Coordinators, err = s.coordinators()
 	return st, err

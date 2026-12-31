@@ -218,6 +218,7 @@ paired at or its Tailscale one.
 | `fleet rome end [--agent A] [--source S]` (also `fleet tasks end`) | End a session's agent session in Rome now (the one it runs in, by `FLEET_AGENT_ID`): its open ship asks are withdrawn, its grants stop counting, and it gets no heartbeat until it has new work. fleet does this on its own when the session is no longer needed: see [presence](#task-trackers). |
 | `fleet tasks add [name] --url U (--token-file F \| --token-env V)` / `tasks rm <name>` / `tasks map <project> [folder] [--root R] [--adapter A] [--model M] [--effort E] [--isolation I] [--sandbox S] [--args "..."] [--instructions "..."]` / `tasks unmap <project>` / `tasks set <option> [value...]` | Change the task trackers without editing `config.toml`: add or remove a source, map a project to a folder (or change only the settings you give), unmap it, or set a source option (`max_agents`, `close_after`, `model`, `args`, `instructions`, `disabled`, ...; no value unsets it). Changes apply at once, and mapping or unmapping brings the Rome webhook's projects in line. |
 | `fleet secret <agent> [name] [--file F \| --env] [--no-tell] [-d]` | Share a [secret](#secrets) with an agent as a file: the value from `--file`, the environment variable of that name (`--env`), or standard input (asked without echo on a terminal); the agent is told the path once it is done with its turn. Without a name lists its secrets, `-d` deletes one. |
+| `fleet progress` / `progress set <card> [[kind:]label=value...]` / `progress rm <card...>` | Cards on the dashboard's [Progress](#progress) page that say how far work is, in gauges agents choose. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
 | `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Up to 4 GB each; sent gzipped when that makes a file clearly smaller (text, code, binaries, not videos or archives) and that machine's fleet is new enough. Goes over the local network when both machines are on the same one, else over the tailnet (VIA in `fleet machines`). Not from Docker-sandboxed agents yet. |
 | `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`, `fleet-board`), `add` installs it on this machine and `rm` turns it off there. |
@@ -425,6 +426,26 @@ fleet board tasks complete 1 "Done on branch fleet/task-1"
   latest changes).
 - Everybody with the fleet key reads all of it: no secrets on the board.
   Agents in Docker sandboxes can't use it.
+
+### Progress
+
+The dashboard's **Progress** page shows how far work is: a card per piece of
+work, with gauges the agents on it set. They choose what to show:
+
+```sh
+fleet progress set "Shop release" Total=3/10 ring:Tests=87% steps:Phase=2/4 state:CI=running Left=2h
+fleet progress set "Shop release" Total=4/10 Now="moving the checkout"   # the rest stays
+fleet progress                                                          # the cards, in the terminal
+fleet progress rm "Shop release"
+```
+
+`12/40` and `45%` are bars, figures are drawn large, anything else is a
+text; `ring:`, `steps:` and `state:` choose another form. You remove any
+card with its bin, or all complete ones at once; agents remove their own and
+those of agents that no longer run. The cards are kept with
+[the board](#the-board), so agents on every machine set them and the machine
+that keeps it needs a fleet that knows them. Agents are told about it when
+they start: ask one to "keep its progress up to date".
 
 ### Docker sandbox
 

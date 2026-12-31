@@ -2886,6 +2886,50 @@ li:first-child > .perm-other { border-top: 0; }
   .perm-other { padding: 12px; }
 }
 
+/* ------------------------------------------------------------- progress */
+
+/* Cards of gauges (#/progress). Rings and numbers sit three in a line,
+   everything else takes one. Blue is under way, green is complete. */
+.pg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; align-items: start; }
+.pg-card { min-width: 0; padding: 10px 16px 13px; border: 1px solid var(--line); border-radius: var(--r-lg); }
+.pg-h { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-right: -8px; }
+.pg-h h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; font-weight: 650; overflow-wrap: anywhere; }
+.pg-h .icon-btn, .pg-h .btn { flex: none; }
+.pg-note { margin: 0 0 4px; font-size: 13.5px; line-height: 19px; color: var(--fg-2); overflow-wrap: anywhere; }
+.pg-gs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 12px; margin-top: 8px; }
+.pg-g { grid-column: 1 / -1; min-width: 0; }
+.pg-g:is(.is-ring, .is-number) { grid-column: auto; display: flex; flex-direction: column; font-size: 12.5px; line-height: 17px; }
+.pg-g.is-ring { align-items: center; text-align: center; }
+.pg-g.is-number { justify-content: flex-end; }
+.pg-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; font-size: 13px; line-height: 19px; }
+.pg-l { color: var(--fg-2); overflow-wrap: anywhere; }
+.pg-v { min-width: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pg-g.is-text .pg-v { font-weight: 500; }
+.pg-pct { margin-left: 7px; font-weight: 500; color: var(--fg-3); }
+.pg-sub { color: var(--fg-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pg-bar { display: block; height: 6px; margin-top: 5px; border-radius: 3px; background: var(--bg-active); overflow: hidden; }
+.pg-fill { display: block; height: 100%; border-radius: 3px; background: var(--blue-dot); }
+.pg-g.over .pg-fill, .pg-g.over .pg-steps .on { background: var(--green); }
+.pg-steps { display: flex; gap: 3px; margin-top: 5px; }
+.pg-steps i { flex: 1; height: 6px; border-radius: 3px; background: var(--bg-active); }
+.pg-steps .on { background: var(--blue-dot); }
+.pg-ring { position: relative; display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 5px; }
+.pg-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.pg-ring circle { fill: none; stroke-width: 6; }
+.pg-track { stroke: var(--bg-active); }
+.pg-arc { stroke: var(--blue-dot); }
+.pg-g.over .pg-arc { stroke: var(--green); }
+.pg-ring strong { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pg-num { font-size: 20px; line-height: 26px; font-weight: 650; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pg-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--line-ctl); }
+.pg-dot.tone-ok { background: var(--green); }
+.pg-dot.tone-run { background: var(--blue-dot); }
+.pg-dot.tone-warn { background: var(--warn-dot); }
+.pg-dot.tone-bad { background: var(--red); }
+.pg-g.is-state.tone-warn .pg-v { color: var(--warn); }
+.pg-g.is-state.tone-bad .pg-v { color: var(--red); }
+.pg-by { margin: 13px 0 0; font-size: 12.5px; line-height: 17px; color: var(--fg-3); }
+
 /* ------------------------------------------------------------ the board */
 
 /* The fleet's tasks and threads (#/board), in the lists of the pull

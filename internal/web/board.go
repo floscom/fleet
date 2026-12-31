@@ -293,6 +293,8 @@ func boardChanges(req *fleetv1.BoardRequest) bool {
 	case *fleetv1.BoardRequest_File:
 		a := req.GetFile().GetAction()
 		return a == fleetv1.BoardFileAction_BOARD_FILE_ACTION_PUT || a == fleetv1.BoardFileAction_BOARD_FILE_ACTION_REMOVE
+	case *fleetv1.BoardRequest_Progress:
+		return req.GetProgress().GetAction() != fleetv1.BoardProgressAction_BOARD_PROGRESS_ACTION_LIST
 	}
 	return false
 }
@@ -579,6 +581,8 @@ type BoardView struct {
 	Asks []BoardAsk `json:"asks"`
 	// Coordinators are the agents that made tasks others do.
 	Coordinators []BoardCoordinator `json:"coordinators"`
+	// Progress is how many progress cards there are.
+	Progress uint32 `json:"progress"`
 }
 
 // BoardCoordinator is an agent that made tasks others do: how many of them

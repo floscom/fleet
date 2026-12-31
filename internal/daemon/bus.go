@@ -1052,7 +1052,8 @@ func busNote(name string, board bool) string {
 		"`fleet msg --machine <machine> ...` reaches agents on another machine of the fleet (`fleet machines` lists them)."
 	if board {
 		note += " The fleet shares a board of projects and tasks: `fleet board tasks` lists the open ones, `fleet board tasks claim <id>` takes one, " +
-			"`fleet board --help` tells more."
+			"`fleet board --help` tells more. On work of several steps or agents, `fleet progress set \"<work>\" Total=3/10` shows the user how far it is " +
+			"on their dashboard (`fleet progress --help`); `fleet progress rm \"<work>\"` takes it off when it is over."
 	}
 	return note
 }

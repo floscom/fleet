@@ -158,7 +158,7 @@ func (s *Store) load() error {
 	if v > version {
 		return fmt.Errorf("the board was written by a newer fleet (version %d): update this one", v)
 	}
-	if _, err := s.db.Exec(schema + fileSchema + "PRAGMA user_version = " + strconv.Itoa(version)); err != nil {
+	if _, err := s.db.Exec(schema + fileSchema + progressSchema + "PRAGMA user_version = " + strconv.Itoa(version)); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec("INSERT OR IGNORE INTO meta (k, v) VALUES ('rev', '1'), ('since', ?)", strconv.FormatInt(s.now().UnixMilli(), 10)); err != nil {

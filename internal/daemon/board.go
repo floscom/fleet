@@ -651,7 +651,7 @@ func (b *boardNode) show(st *fleetv1.BoardStatus, msg string) {
 		return
 	}
 	k := b.Keeper()
-	v := web.BoardView{KeeperID: k.ID, Keeper: k.Name, Here: k.ID == b.d.server.ID, Error: msg, Rev: st.GetRev(), Tasks: st.GetTasks()}
+	v := web.BoardView{KeeperID: k.ID, Keeper: k.Name, Here: k.ID == b.d.server.ID, Error: msg, Rev: st.GetRev(), Tasks: st.GetTasks(), Progress: st.GetProgress()}
 	for _, th := range st.GetBlocked() {
 		by := th.GetTask().GetHolder()
 		ask := web.BoardAsk{

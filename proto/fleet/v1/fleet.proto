@@ -1499,6 +1499,7 @@ message BoardRequest {
     SyncBoardRequest sync = 20;
     BoardStartedRequest started = 21;
     BoardFileRequest file = 22;
+    BoardProgressRequest progress = 23;
   }
 }
 
@@ -1523,6 +1524,72 @@ message BoardResponse {
   repeated BoardFile files = 8;
   // file GET: the piece of its bytes that starts at the offset asked for.
   bytes data = 9;
+  // progress: the cards listed, the one set, or those removed.
+  repeated BoardProgress progress = 10;
+}
+
+// A card of the progress view: how far some work is, in gauges that whoever
+// does it sets.
+message BoardProgress {
+  // What the work is called, and the card's key: case does not matter.
+  string name = 1;
+  repeated BoardGauge gauges = 2;
+  // A line about it.
+  string note = 3;
+  // Who made the card, and who changed it last.
+  BoardActor author = 4;
+  BoardActor updated_by = 5;
+  int64 created_at_ms = 6;
+  int64 updated_at_ms = 7;
+}
+
+enum BoardGaugeKind {
+  // In a request: as it was drawn before, else what fits the value.
+  BOARD_GAUGE_KIND_UNSPECIFIED = 0;
+  // These three take "12/40" or "45%", with words after it if need be.
+  BOARD_GAUGE_KIND_BAR = 1;
+  BOARD_GAUGE_KIND_RING = 2;
+  // One segment per step: "2/4", of at most 20.
+  BOARD_GAUGE_KIND_STEPS = 3;
+  // A figure drawn large.
+  BOARD_GAUGE_KIND_NUMBER = 4;
+  // A state, colored by its first word: ok, running, warn, failed, ...
+  BOARD_GAUGE_KIND_STATE = 5;
+  BOARD_GAUGE_KIND_TEXT = 6;
+}
+
+message BoardGauge {
+  // Its key in the card.
+  string label = 1;
+  BoardGaugeKind kind = 2;
+  string value = 3;
+  // Read from the value of a bar, ring or steps: 12 of 40, 45 of 100. What
+  // a request sets is ignored.
+  double done = 4;
+  double total = 5;
+}
+
+enum BoardProgressAction {
+  BOARD_PROGRESS_ACTION_UNSPECIFIED = 0;
+  // All cards, the newest first.
+  BOARD_PROGRESS_ACTION_LIST = 1;
+  // Makes the card names[0], or changes it: the gauges given are added or
+  // replace those of the same label, one without a value is removed, the
+  // others stay.
+  BOARD_PROGRESS_ACTION_SET = 2;
+  // Removes the cards names. For who made them, people, and once its maker
+  // no longer runs, every agent.
+  BOARD_PROGRESS_ACTION_REMOVE = 3;
+}
+
+message BoardProgressRequest {
+  BoardProgressAction action = 1;
+  repeated string names = 2;
+  repeated BoardGauge gauges = 3;
+  // Unset: as it is.
+  optional string note = 4;
+  // SET: the gauges given are all the card has.
+  bool replace = 5;
 }
 
 // A file kept on the board for others to use: in a thread (a task's
@@ -1612,6 +1679,8 @@ message BoardStatus {
   repeated BoardThread blocked = 9;
   // The agents that coordinate others, most open tasks first.
   repeated BoardCoordinator coordinators = 10;
+  // How many progress cards there are.
+  uint32 progress = 11;
 }
 
 // An agent that made tasks others do. It counts as a coordinator while one

@@ -1321,6 +1321,14 @@ stays as it was.
   neither thread nor project are taken by `PostBoardRequest.files`, and are
   dropped after an hour otherwise. `read` and `claim` list the usable files
   in `BoardThread.files`.
+- `progress` (`BoardProgressRequest`) lists, sets and removes the cards of
+  the Progress page. `SET` takes one name (case does not matter) and changes
+  only the gauges it brings, by label; one with an empty value is dropped,
+  `replace` drops those not named. A gauge without a `kind` stays as it was
+  drawn, or gets the one that fits its value; the board reads `done` and
+  `total` of bars, rings and steps from it. Agents set any card, and remove
+  their own and those of agents that no longer run. `BoardStatus.progress`
+  counts the cards.
 - Between daemons the request goes over the dashboards' link as JSON,
   signed with the fleet key: `POST /api/board/call` to the board's machine,
   or, from one that cannot reach it, through the long poll that machine

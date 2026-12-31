@@ -39,7 +39,7 @@ component), `theme.js` (applies the theme before the first paint) and
   CLI's logo; its state is a badge on the avatar, like presence in a
   messenger. Notes are sticky notes on the row and pinned in the chat.
 - Views: Sessions (sidebar) · Chat · New session · Pull requests ·
-  Board · Permissions · Tokens · Devices · Settings. Pull requests sorts what the sessions
+  Board · Progress · Permissions · Tokens · Devices · Settings. Pull requests sorts what the sessions
   opened by what each needs (ready to merge, needs a look, waiting) so
   merging is a scan and a tap; a link under New session (an icon with the
   count on phones) leads there. Permissions lists the tool calls sessions
@@ -59,6 +59,13 @@ component), `theme.js` (applies the theme before the first paint) and
   the result on top, then the text, the thread and a comment field. Its
   link (under Pull requests; on phones a line above the search, once a
   board is kept) counts the open tasks, amber while one needs an answer.
+  Progress is a grid of cards, one per piece of work, newest first so none
+  moves while its numbers do. A card holds what its agent chose: bars,
+  segmented steps, states and texts take a line, rings and figures sit three
+  in a line. Blue is under way, green complete; a state has its word beside
+  the dot, and blocked is orange, not Flag. The bin asks in place ("Remove?")
+  and forgets after 4 s; "Remove complete" shows once a card is. Its link is
+  under Board's; phones have it while there is a card.
   Tokens is what the sessions used in a period: one large number (new
   tokens: input, cache writes, output) with its parts, bars per day (per
   week past 62 days), shares by model and machine, then the sessions, the

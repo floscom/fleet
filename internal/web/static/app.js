@@ -55,7 +55,7 @@
 
   // What the page shows, and choices kept in this browser.
   const U = {
-    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions', 'tokens', 'board'
+    view: 'home', // 'home' (phones: the list), 'new', 'chat', 'devices', 'teams', 'prs', 'permissions', 'tokens', 'board', 'progress'
     key: '', // agent key of the session shown
     thread: 0, // the task or thread of the board shown, 0 for its lists
     groupBy: load('fleet.groupBy', 'folder'),
@@ -598,11 +598,11 @@
   //
   // The address names the view: #/ (phones: the session list; desktops: a
   // new session), #/new, #/devices, #/teams, #/prs, #/permissions, #/tokens, #/board,
-  // #/board/<task or thread> and #/s/<agent key>. A `fleet web`
+  // #/board/<task or thread>, #/progress and #/s/<agent key>. A `fleet web`
   // link's #token=... is taken before (takeLinkToken).
 
   function parseRoute() {
-    const m = /^#\/(s|new|devices|teams|prs|permissions|tokens|board)(?:\/(.+))?$/.exec(location.hash);
+    const m = /^#\/(s|new|devices|teams|prs|permissions|tokens|board|progress)(?:\/(.+))?$/.exec(location.hash);
     if (!m) return { view: 'home', key: '' };
     if (m[1] === 'board') return { view: 'board', key: '', thread: parseInt(m[2], 10) || 0 };
     if (m[1] === 's') {
@@ -663,10 +663,12 @@
     renderSideFoot();
     renderPRNav();
     renderBoardNav();
+    renderProgressNav();
     renderMain();
     updateTitle();
     if (changed && U.view === 'teams') loadTeams();
     if (changed && U.view === 'board') loadBoard();
+    if (changed && U.view === 'progress') loadProgress();
     if (U.view === 'prs') autoRefreshPulls();
     if (changed && U.view !== 'home' && small()) $('main').focus({ preventScroll: true });
   }
@@ -711,6 +713,7 @@
     if (U.view === 'permissions') return renderPerms();
     if (U.view === 'tokens') return admin ? showTokens() : lockedView(main);
     if (U.view === 'board') return renderBoard();
+    if (U.view === 'progress') return renderProgress();
     // Phones: the list is the screen; whatever main showed slides away.
     if (U.view === 'home' && small()) return;
     if (!admin) return lockedView(main);
@@ -965,6 +968,8 @@
       h('a', { id: 'pr-nav', class: 'nav-link not-phone', href: '#/prs', title: 'Pull requests' }, icon('pr'), h('span', 'grow', 'Pull requests'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { id: 'board-nav', class: 'nav-link not-phone', href: '#/board', title: 'Board' }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
       h('a', { id: 'board-nav-phone', class: 'nav-link on-phone', href: '#/board', hidden: true }, icon('checklist'), h('span', 'grow', 'Board'), h('span', { class: 'nav-n', 'aria-hidden': 'true' }), icon('chevron-right', 'i-sm')),
+      h('a', { id: 'progress-nav', class: 'nav-link not-phone', href: '#/progress', hidden: true }, icon('gauge'), h('span', 'grow', 'Progress'), h('span', { class: 'nav-n', 'aria-hidden': 'true' })),
+      h('a', { id: 'progress-nav-phone', class: 'nav-link on-phone', href: '#/progress', hidden: true }, icon('gauge'), h('span', 'grow', 'Progress'), h('span', { class: 'nav-n', 'aria-hidden': 'true' }), icon('chevron-right', 'i-sm')),
       h('div', 'search', icon('search', 'i-sm'), q, clear,
         h('kbd', { class: 'not-phone', 'aria-hidden': 'true' }, '/'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Group sessions', title: 'Group sessions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev) => groupMenu(ev.currentTarget) }, icon('sliders', 'i-sm'))));
@@ -10650,6 +10655,217 @@
     }
   }
 
+  // ------------------------------------------------------------- progress
+  //
+  // #/progress: how far work is, a card per piece of work with the gauges
+  // its agents set (`fleet progress`, internal/board/progress.go). The
+  // cards are kept with the board, so they come and go with its revision.
+
+  const PG = {
+    cards: null, // as read last, the newest first
+    error: '',
+    rev: -1, // the board's revision they were read at
+    loading: false,
+    again: false,
+    timer: 0,
+    armed: '', // the card whose removal waits for a second press
+    disarm: 0,
+  };
+
+  const progressOp = (action, o) => boardOp({ progress: { action: 'BOARD_PROGRESS_ACTION_' + action, ...o } });
+  const gaugeKind = (g) => (g.kind || '').replace('BOARD_GAUGE_KIND_', '').toLowerCase();
+  // gaugeShare is how much of a bar, ring or steps is done, in percent.
+  const gaugeShare = (g) => (g.total ? Math.min(100, (100 * (g.done || 0)) / g.total) : 0);
+  const gaugeMeasures = (g) => ['bar', 'ring', 'steps'].includes(gaugeKind(g));
+  // cardOver: everything it measures is complete.
+  const cardOver = (c) => {
+    const m = (c.gauges || []).filter(gaugeMeasures);
+    return m.length > 0 && m.every((g) => gaugeShare(g) >= 100);
+  };
+
+  // renderProgressNav shows the links with the count of cards: on
+  // desktops once a machine keeps a board, on phones once there is a card.
+  function renderProgressNav() {
+    const n = (S.board && S.board.progress) || 0;
+    for (const id of ['progress-nav', 'progress-nav-phone']) {
+      const el = $(id);
+      if (!el) continue;
+      el.hidden = id === 'progress-nav-phone' ? !n : !(S.board && S.board.keeperId);
+      el.setAttribute('aria-current', U.view === 'progress' ? 'page' : 'false');
+      el.title = 'Progress: ' + (n ? plural(n, 'card') : 'nothing shown');
+      el.setAttribute('aria-label', el.title);
+      el.querySelector('.nav-n').textContent = n ? String(n) : '';
+    }
+  }
+
+  function progressChanged() {
+    if (!S.board || (S.board.rev === PG.rev && !S.board.error === !PG.error)) return void renderProgress();
+    if (PG.timer) return;
+    PG.timer = setTimeout(() => {
+      PG.timer = 0;
+      if (U.view === 'progress') loadProgress();
+    }, PG.rev < 0 ? 0 : BOARD_WAIT_MS);
+  }
+
+  async function loadProgress() {
+    if (!admin || !S.board || !S.board.keeperId) return;
+    if (PG.loading) {
+      PG.again = true;
+      return;
+    }
+    PG.loading = true;
+    PG.again = false;
+    const rev = S.board.rev;
+    try {
+      PG.cards = (await progressOp('LIST')).progress || [];
+      PG.error = '';
+    } catch (e) {
+      PG.error = e.message;
+    }
+    PG.rev = rev;
+    PG.loading = false;
+    if (U.view !== 'progress') return;
+    renderProgress();
+    if (PG.again) loadProgress();
+  }
+
+  async function removeCards(names) {
+    PG.armed = '';
+    try {
+      await progressOp('REMOVE', { names });
+      PG.cards = (PG.cards || []).filter((c) => !names.includes(c.name));
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    if (U.view !== 'progress') return;
+    renderProgress();
+    loadProgress();
+  }
+
+  // removeBtn takes a card off with a second press: the first asks.
+  function removeBtn(c) {
+    const armed = PG.armed === c.name;
+    return h('button', {
+      type: 'button', class: armed ? 'btn sm danger' : 'icon-btn', 'data-focus': 'rm-' + c.name, title: armed ? null : 'Remove this card',
+      'aria-label': armed ? `Remove ${c.name} now` : `Remove ${c.name}`,
+      onclick: () => {
+        clearTimeout(PG.disarm);
+        if (armed) return void removeCards([c.name]);
+        PG.armed = c.name;
+        PG.disarm = setTimeout(() => {
+          PG.armed = '';
+          if (U.view === 'progress') renderProgress();
+        }, 4000);
+        renderProgress();
+      },
+    }, armed ? 'Remove?' : icon('trash'));
+  }
+
+  // GAUGE_TONES are the colors of a state by its first word; any other
+  // stays neutral.
+  const GAUGE_TONES = {
+    ok: /^(ok|done|passed|passing|green|finished|complete|completed|merged|live|ready|deployed|online)$/,
+    run: /^(running|working|building|testing|deploying|active|started)$/,
+    warn: /^(warn|warning|blocked|stuck|slow|delayed|degraded|yellow|orange)$/,
+    bad: /^(failed|failing|failure|error|broken|red|down)$/,
+  };
+  // gaugeTone is the class of a state's color, '' for none.
+  const gaugeTone = (value) => {
+    const word = (value.toLowerCase().match(/^[\p{L}\p{N}]+/u) || [''])[0];
+    const tone = Object.keys(GAUGE_TONES).find((k) => GAUGE_TONES[k].test(word));
+    return tone ? 'tone-' + tone : '';
+  };
+
+  function gaugeRing(share) {
+    const s = document.createElementNS(SVGNS, 'svg');
+    s.setAttribute('viewBox', '0 0 64 64');
+    s.setAttribute('aria-hidden', 'true');
+    for (const cls of ['pg-track', 'pg-arc']) {
+      if (cls === 'pg-arc' && !share) continue;
+      const c = document.createElementNS(SVGNS, 'circle');
+      for (const [k, v] of Object.entries({ class: cls, cx: 32, cy: 32, r: 28, pathLength: 100 })) c.setAttribute(k, v);
+      if (cls === 'pg-arc') c.setAttribute('stroke-dasharray', `${share} 100`);
+      s.append(c);
+    }
+    return s;
+  }
+
+  function gaugeEl(g) {
+    const kind = gaugeKind(g);
+    const value = g.value || '';
+    const share = gaugeShare(g);
+    // Never 100 % before all of it is done.
+    const pct = Math.floor(share) + '%';
+    const over = gaugeMeasures(g) && share >= 100 ? ' over' : '';
+    const cell = (cls, ...kids) => h('div', { class: `pg-g is-${cls}${over}`, role: 'listitem' }, kids);
+    const lbl = h('span', 'pg-l', g.label);
+    if (kind === 'ring') {
+      return cell('ring', h('span', 'pg-ring', gaugeRing(share), h('strong', null, pct)), lbl,
+        /^[\d.]+\s*%$/.test(value) ? null : h('span', 'pg-sub', value));
+    }
+    if (kind === 'number') return cell('number', h('strong', 'pg-num', value), lbl);
+    const head = h('div', 'pg-line', lbl, h('span', 'pg-v', kind === 'state' ? h('i', { class: 'pg-dot ' + gaugeTone(value), 'aria-hidden': 'true' }) : null, value,
+      kind === 'bar' && !/^[\d.]+\s*%/.test(value) ? h('span', 'pg-pct', pct) : null));
+    if (kind === 'bar') {
+      const fillEl = h('span', 'pg-fill');
+      fillEl.style.width = share + '%';
+      return cell('bar', head, h('span', { class: 'pg-bar', 'aria-hidden': 'true' }, fillEl));
+    }
+    if (kind === 'steps') {
+      const done = g.done || 0;
+      return cell('steps', head, h('span', { class: 'pg-steps', 'aria-hidden': 'true' },
+        Array.from({ length: Math.min(20, g.total || 0) }, (_, i) => h('i', i + 1 <= done ? 'on' : null))));
+    }
+    return cell(kind === 'state' ? 'state ' + gaugeTone(value) : 'text', head);
+  }
+
+  function progressCard(c) {
+    const by = c.updatedBy || c.author;
+    return h('article', { class: 'pg-card' + (cardOver(c) ? ' over' : ''), 'aria-label': c.name },
+      h('div', 'pg-h', h('h2', null, c.name), removeBtn(c)),
+      c.note ? h('p', 'pg-note', c.note) : null,
+      (c.gauges || []).length ? h('div', { class: 'pg-gs', role: 'list' }, c.gauges.map(gaugeEl)) : null,
+      h('p', 'pg-by', boardWho(by), ' · ', relTime(Number(c.updatedAtMs), '', true)));
+  }
+
+  function renderProgress() {
+    const main = $('main');
+    if (!admin) return lockedView(main);
+    const old = main.querySelector('.pg-page');
+    const top = old ? old.scrollTop : 0;
+    const f = focusState(main);
+    const lead = leadBtn();
+    const b = S.board;
+    const kept = b && b.keeperId;
+    const cards = kept && PG.cards;
+    const over = (cards || []).filter(cardOver);
+    const empty = (title, ...kids) => h('div', 'no-chat prv-empty', h('span', 'big-ic', icon('gauge', 'i-lg')), h('h2', null, title), kids);
+    const why = kept && (b.error || PG.error);
+    let body;
+    if (!b) body = empty('Loading…');
+    else if (!kept) {
+      body = empty('Needs the board', h('p', null, 'Progress is kept with the fleet’s board, and no machine keeps one yet.'), h('a', { class: 'btn primary', href: '#/board' }, 'Set up the board'));
+    } else if (!cards) body = why ? null : h('p', 'prv-none', 'Loading…');
+    else if (!cards.length) {
+      body = empty('Nothing to follow', h('p', null, 'Agents show here how far their work is. Ask one to keep its progress up to date, or try it:'),
+        h('code', 'bd-code', 'fleet progress set "Shop release" Total=3/10'));
+    } else body = h('div', 'pg-grid', cards.map(progressCard));
+    fill(main, h('div', 'view',
+      lead ? h('div', 'topbar', lead, h('h1', null, 'Progress')) : null,
+      h('div', 'page pg-page', h('div', 'page-in',
+        h('div', 'page-h',
+          h('div', null, h('h1', { class: lead ? 'sr-only' : null }, 'Progress'),
+            h('p', 'page-sub', cards && cards.length ? `${plural(cards.length, 'card')}${over.length ? `, ${over.length} complete` : ''}` : 'How far the fleet’s work is')),
+          over.length ? h('div', 'page-acts', h('button', { type: 'button', class: 'btn', 'data-focus': 'clear', onclick: (ev) => {
+            teamBusy(ev.currentTarget, 'Removing…');
+            removeCards(over.map((c) => c.name));
+          } }, icon('check'), 'Remove complete')) : null),
+        why ? h('p', 'tm-callout warn bd-why', why) : null,
+        body))));
+    main.querySelector('.pg-page').scrollTop = top;
+    refocus(main, f);
+  }
+
   // ----------------------------------------------------------------- tokens
   //
   // #/tokens: what the sessions of every machine used in a period, added up
@@ -12755,6 +12971,7 @@
     },
     board: () => {
       renderBoardNav();
+      renderProgressNav();
       // Its coordinators are marked in the list and in their chat.
       const co = JSON.stringify((S.board && S.board.coordinators) || []);
       if (co !== coordShown) {
@@ -12763,6 +12980,7 @@
         if (U.view === 'chat') renderChatHead();
       }
       if (U.view === 'board') boardChanged();
+      else if (U.view === 'progress') progressChanged();
     },
     peers: () => {
       renderSideFoot();
@@ -13920,6 +14138,7 @@
       { icon: 'plus', label: 'New session', kbd: 'N', words: 'start run agent', run: () => go('#/new') },
       { icon: 'pr', label: 'Pull requests', words: 'prs merge github', run: () => go('#/prs') },
       { icon: 'checklist', label: 'Board', words: 'tasks projects threads assign', run: () => go('#/board') },
+      { icon: 'gauge', label: 'Progress', words: 'status gauges how far coordinator', run: () => go('#/progress') },
       { icon: 'shield', label: 'Permissions', words: 'allow deny requests', run: () => go('#/permissions') },
       { icon: 'chart', label: 'Tokens', words: 'usage used cost models sessions overview', run: () => go('#/tokens') },
       { icon: 'server', label: 'Devices', words: 'machines folders roots network map hosts', run: () => go('#/devices') },

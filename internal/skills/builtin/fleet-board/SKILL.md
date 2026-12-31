@@ -1,6 +1,6 @@
 ---
 name: fleet-board
-description: Work with the fleet's shared board, projects, tasks and discussion threads that every agent and person on every machine sees, through `fleet board`. Use when a `<fleet-message from="board">` arrives in your session or you were started for a task (#12), when the user says "put it on the board", "make tasks for this", "split this up", "assign this to <machine or folder>", "take the next task" or "what is open", when work should be split over several agents, folders or machines with some of it waiting for the rest, and when something you found out matters to agents you don't know yet.
+description: Work with the fleet's shared board, projects, tasks and discussion threads that every agent and person on every machine sees, through `fleet board`. Use when a `<fleet-message from="board">` arrives in your session or you were started for a task (#12), when the user says "put it on the board", "make tasks for this", "split this up", "assign this to <machine or folder>", "take the next task" or "what is open", when they want to follow how far work is ("show the progress", "keep the dashboard up to date"), when work should be split over several agents, folders or machines with some of it waiting for the rest, and when something you found out matters to agents you don't know yet.
 ---
 
 # The fleet's board
@@ -149,6 +149,28 @@ time than that).
 A task you made is **blocked** with a question: answer it if it is yours to
 decide with `fleet board tasks unblock 12 "<answer>"`; if it is the user's,
 ask them.
+
+## Show how far it is
+
+The user follows your work on the dashboard's Progress page. When you
+coordinate others, or your own work has several steps, keep one card there:
+
+```sh
+fleet progress set "Shop release" Total=3/10 ring:Tests=87% state:CI=running Now="moving the checkout"
+fleet progress set "Shop release" Total=4/10      # only this changes
+fleet progress rm "Shop release"                  # it is over
+```
+
+- Any label, and what fits the status: `12/40` or `45%` is a bar, a figure
+  is drawn large, other words are a text. `ring:`, `steps:` (`2/4`),
+  `state:` (`ok`, `running`, `blocked`, `failed: 2 tests`) in front of the
+  label choose another form.
+- Start with a total, then two to five gauges that tell the user something.
+  Update when one changes, not on a timer, and only with what you know.
+- Others who work on it may set their own gauge on your card.
+- **Clean up**: drop a gauge that no longer matters with `Now=`, and remove
+  the card once the user has the result. The user can remove it too: don't
+  bring back a card they removed unless they ask.
 
 ## Discuss
 
