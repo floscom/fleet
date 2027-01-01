@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 )
@@ -69,4 +70,41 @@ func lineImage(line []byte, n int) (string, []byte, bool) {
 		}
 	}
 	return "", nil, false
+}
+
+// withoutImages returns a transcript line with the data of its inline
+// images emptied. A line holds an image of some hundred KB up to three
+// times, and decoding JSON reads each of them several times over: without
+// them a long transcript parses many times faster.
+func withoutImages(line []byte) []byte {
+	const (
+		key  = `"data":"` // never part of a string: its quotes would be escaped
+		near = 64         // how far from the data its "type":"base64" may be
+	)
+	var out []byte
+	done := 0 // line[:done] is in out
+	for at := 0; ; {
+		i := bytes.Index(line[at:], []byte(key))
+		if i < 0 {
+			break
+		}
+		start := at + i + len(key)
+		n := bytes.IndexByte(line[start:], '"')
+		if n < 0 {
+			break
+		}
+		end := start + n
+		at = end
+		if n < 1<<10 || line[end-1] == '\\' ||
+			!bytes.Contains(line[max(0, start-len(key)-near):start], []byte(`"base64"`)) &&
+				!bytes.Contains(line[end:min(len(line), end+near)], []byte(`"base64"`)) {
+			continue
+		}
+		out = append(out, line[done:start]...)
+		done = end
+	}
+	if done == 0 {
+		return line
+	}
+	return append(out, line[done:]...)
 }

@@ -808,6 +808,9 @@ func (s *Server) serveImage(w http.ResponseWriter, r *http.Request, find func() 
 		writeError(w, http.StatusNotFound, "no such image")
 		return
 	}
+	if q.Get("thumb") != "" {
+		typ, img = thumbnail(typ, img)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"type": typ, "data": img})
 }
 

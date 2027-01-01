@@ -148,7 +148,7 @@ func parseSidechain(line []byte) []transcript.Entry {
 
 func parse(line []byte, sidechain bool) []transcript.Entry {
 	var r record
-	if !decode(line, &r) || r.IsSidechain && !sidechain || r.IsMeta {
+	if !decode(withoutImages(line), &r) || r.IsSidechain && !sidechain || r.IsMeta {
 		return nil
 	}
 	var out []transcript.Entry

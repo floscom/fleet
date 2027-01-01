@@ -74,58 +74,28 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request, find func() 
 	if err != nil || from < 0 || q.Get("file") != reply.File {
 		from, reply.Reset = 0, true
 	}
-	err = reply.scan(c, from)
-	if errors.Is(err, transcript.ErrShrunk) {
-		reply = mediaReply{File: reply.File, Media: []Media{}, Reset: true}
-		err = reply.scan(c, 0)
-	}
+	ix := s.index.of(c.Path)
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	err = ix.read(c, mediaScan)
 	if errors.Is(err, fs.ErrNotExist) {
-		reply = mediaReply{Media: []Media{}, Reset: q.Get("file") != ""}
-		err = nil
+		replyValue(w, r, mediaReply{Media: []Media{}, Reset: q.Get("file") != ""})
+		return
 	}
 	if err != nil {
 		s.writeSourceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, reply)
-}
-
-// scan adds the images of the transcript from offset from on, up to about
-// mediaScan bytes.
-func (m *mediaReply) scan(c Chat, from int64) error {
-	calls := map[string]transcript.Entry{} // tool calls by ID, for their results
-	m.End = from
-	for {
-		p, err := transcript.Forward(c.Path, m.End, c.Parse)
-		if err != nil {
-			return err
-		}
-		m.End, m.More = p.End, p.More
-		for _, e := range p.Entries {
-			if e.Kind == transcript.Tool && e.ID != "" {
-				calls[e.ID] = e
-			}
-			if len(e.Images) == 0 {
-				continue
-			}
-			md := Media{TimeMs: e.TimeMs, From: "tool"}
-			switch e.Kind {
-			case transcript.User:
-				md.From = "user"
-			case transcript.Result:
-				if call, ok := calls[e.ID]; ok {
-					md.Tool, md.Text = call.Name, call.Text
-				}
-			default:
-				md.Tool, md.Text = e.Name, e.Text
-			}
-			for _, im := range e.Images {
-				md.Image = im
-				m.Media = append(m.Media, md)
-			}
-		}
-		if !p.More || m.End-from >= mediaScan {
-			return nil
-		}
+	reply.End, reply.More = ix.end, ix.more
+	switch {
+	case from > ix.end && ix.more:
+		// The page knows more than this daemon has read since it started.
+		reply.End = from
+	case from > ix.end: // the transcript shrank
+		from, reply.Reset = 0, true
+		fallthrough
+	default:
+		reply.Media = ix.mediaFrom(from)
 	}
+	replyValue(w, r, reply)
 }

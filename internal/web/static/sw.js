@@ -16,6 +16,9 @@ const SHELL = ['/', '/app.js', '/app.css', '/theme.js', '/favicon.svg', '/favico
 // kept here, the latest IMG_KEEP, and dropped on sign-out by the page.
 const IMAGES = 'fleet-img';
 const IMG_KEEP = 300;
+// Their thumbnails (?thumb=1) are small: many more are kept, apart.
+const THUMBS = 'fleet-thumb';
+const THUMB_KEEP = 1000;
 const IMAGE_PATH = /^\/api\/(?:hosts\/[^/]+\/)?agents\/[^/]+\/(?:workflows\/[^/]+\/agents\/[^/]+\/)?image$/;
 // What another app shared, until the page takes it (see takeShare in app.js).
 const SHARE = 'fleet-share';
@@ -59,16 +62,21 @@ async function fromShell(path, req) {
 }
 
 // image answers from the cache, else from the daemon, keeping the answer.
-// The cache's keys are in the order they were put: the oldest go first.
+// The cache's keys are in the order they were put: the oldest go first,
+// looked for only now and then, as listing them all takes a while.
+let puts = 0;
 async function image(req) {
-  const c = await caches.open(IMAGES);
+  const thumb = new URL(req.url).searchParams.has('thumb');
+  const c = await caches.open(thumb ? THUMBS : IMAGES);
   const hit = await c.match(req.url);
   if (hit) return hit;
   const res = await fetch(req);
   if (res.ok) {
     await c.put(req.url, res.clone());
-    const keys = await c.keys();
-    for (const k of keys.slice(0, Math.max(0, keys.length - IMG_KEEP))) await c.delete(k);
+    if (!thumb || puts++ % 25 === 0) {
+      const keys = await c.keys();
+      for (const k of keys.slice(0, Math.max(0, keys.length - (thumb ? THUMB_KEEP : IMG_KEEP)))) await c.delete(k);
+    }
   }
   return res;
 }

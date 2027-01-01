@@ -1787,6 +1787,8 @@ a.chip.coord { text-decoration: none; }
 .send-note { padding: 8px 14px; font-size: 12.5px; border-bottom: 1px solid var(--line); color: var(--green); background: var(--ok-soft); }
 
 .media-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+/* The end of the grid: it grows when this comes near. */
+.media-more { height: 1px; }
 .media-cell { position: relative; aspect-ratio: 1; border-radius: var(--r-md); overflow: hidden; border: 1px solid var(--line); background: var(--bg-sunk); }
 .media-cell img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
 .media-cell .cap {

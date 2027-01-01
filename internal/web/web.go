@@ -268,8 +268,8 @@ type Server struct {
 	linkKey [32]byte
 	// push sends notifications; nil when disabled.
 	push *pusher
-	// written remembers the files agents wrote (files.go).
-	written writtenCache
+	// index remembers what was read from transcripts (index.go).
+	index indexCache
 	// webPort is the port Serve listens on, for the hello.
 	webPort int
 	// skillKick asks skillLoop for a round now.

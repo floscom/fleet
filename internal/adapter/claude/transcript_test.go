@@ -379,3 +379,23 @@ func TestTranscriptImage(t *testing.T) {
 		t.Errorf("parsed images = %+v", got)
 	}
 }
+
+func TestWithoutImages(t *testing.T) {
+	data := strings.Repeat("iVBO", 1000)
+	src := `{"type":"base64","media_type":"image/png","data":"` + data + `"}`
+	rev := `{"data":"` + data + `","media_type":"image/png","type":"base64"}`
+	line := `{"message":{"content":[{"type":"image","source":` + src + `},{"type":"image","source":` + rev + `}]},"toolUseResult":` + src + `}`
+	if got, want := string(withoutImages([]byte(line))), strings.ReplaceAll(line, data, ""); got != want {
+		t.Errorf("got %s", got)
+	}
+	for _, line := range []string{
+		`{"input":{"data":"` + data + `"}}`,                        // not an image
+		`{"text":"\"type\":\"base64\",\"data\":\"` + data + `\""}`, // quoted
+		`{"type":"base64","data":"short"}`,
+		`{"type":"base64","data":"` + data,
+	} {
+		if got := string(withoutImages([]byte(line))); got != line {
+			t.Errorf("%.60s: changed", line)
+		}
+	}
+}

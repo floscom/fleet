@@ -26,10 +26,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"unicode/utf8"
-
-	"fleet/internal/transcript"
 )
 
 const (
@@ -45,8 +42,6 @@ const (
 	// filesScan bounds the transcript bytes one request reads for the
 	// files written; the next request reads on.
 	filesScan = 256 << 20
-	// keepWritten is how many transcripts' files written are remembered.
-	keepWritten = 64
 )
 
 // skipDirs are folders a look through a folder leaves out: version control,
@@ -103,7 +98,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		s.writeSourceError(w, err)
 		return
 	}
-	written, err := s.written.files(c)
+	written, err := s.index.files(c)
 	if err != nil {
 		s.writeSourceError(w, err)
 		return
@@ -268,7 +263,7 @@ func (s *Server) fileOf(c Chat, p string) (bool, error) {
 			return true, nil
 		}
 	}
-	written, err := s.written.files(c)
+	written, err := s.index.files(c)
 	if err != nil {
 		return false, err
 	}
@@ -380,95 +375,4 @@ func isText(data []byte, cut bool) bool {
 		}
 	}
 	return utf8.Valid(data)
-}
-
-// ---------------------------------------------------------------------------
-// Files written, by transcript
-
-// writtenCache remembers the files each transcript's tool calls wrote, so
-// a request reads only the lines added since the one before.
-type writtenCache struct {
-	mu   sync.Mutex
-	m    map[string]*written // by transcript path
-	tick int64
-}
-
-type written struct {
-	mu   sync.Mutex
-	used int64 // writtenCache.tick when last asked for
-	end  int64 // offset after the lines read
-	// files maps each path written, as the agent named it, to when it was
-	// last written (ms; 0 if unknown).
-	files map[string]int64
-}
-
-// files returns the files the tool calls in c's transcript wrote, mapped
-// to when each was last written. The map is a copy.
-func (wc *writtenCache) files(c Chat) (map[string]int64, error) {
-	if c.Path == "" || c.Parse == nil {
-		return nil, nil
-	}
-	wc.mu.Lock()
-	if wc.m == nil {
-		wc.m = map[string]*written{}
-	}
-	wr := wc.m[c.Path]
-	if wr == nil {
-		wr = &written{files: map[string]int64{}}
-		wc.m[c.Path] = wr
-		for len(wc.m) > keepWritten {
-			var old string
-			for k, v := range wc.m {
-				if old == "" || v.used < wc.m[old].used {
-					old = k
-				}
-			}
-			delete(wc.m, old)
-		}
-	}
-	wc.tick++
-	wr.used = wc.tick
-	wc.mu.Unlock()
-
-	wr.mu.Lock()
-	defer wr.mu.Unlock()
-	err := wr.scan(c)
-	if errors.Is(err, transcript.ErrShrunk) {
-		wr.end, wr.files = 0, map[string]int64{}
-		err = wr.scan(c)
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		wr.end, wr.files, err = 0, map[string]int64{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]int64, len(wr.files))
-	for p, ms := range wr.files {
-		out[p] = ms
-	}
-	return out, nil
-}
-
-// scan reads the transcript on from where the last scan ended, up to about
-// filesScan bytes.
-func (wr *written) scan(c Chat) error {
-	from := wr.end
-	for {
-		p, err := transcript.Forward(c.Path, wr.end, c.Parse)
-		if err != nil {
-			return err
-		}
-		wr.end = p.End
-		for _, e := range p.Entries {
-			for _, f := range e.Files {
-				if f != "" {
-					wr.files[f] = max(wr.files[f], e.TimeMs)
-				}
-			}
-		}
-		if !p.More || wr.end-from >= filesScan {
-			return nil
-		}
-	}
 }

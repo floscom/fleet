@@ -7906,7 +7906,9 @@
     p.files = { el: h('div', 'insp-pane', browse, fview), q, reload, mode: fmode, list: flist, browse, view: fview };
     // media
     const grid = h('div', 'media-grid');
-    p.media = { el: h('div', 'insp-pane', h('div', 'insp-body', grid)), grid };
+    const more = h('div', { class: 'media-more', hidden: true });
+    const mbody = h('div', 'insp-body', grid, more);
+    p.media = { el: h('div', 'insp-pane', mbody), grid, more, seen: mediaSeen(mbody, more) };
     // terminal
     const pre = h('pre', { class: 'term', 'aria-label': 'Terminal screen', tabindex: '0' });
     const termNote = h('span', 'grow', 'Live');
@@ -8228,8 +8230,12 @@
   // ---- media: every image of the session's conversation
   //
   // GET .../media lists them (offsets into the transcript, like the chat);
-  // the page asks again for newer ones whenever the chat shows an image,
-  // and loads each as it scrolls into view.
+  // the page asks again for newer ones whenever the chat shows an image.
+  // There can be thousands: the grid grows as it is scrolled, and each cell
+  // loads a thumbnail once it is near.
+
+  const MEDIA_PAGE = 90; // cells added at a time
+  const THUMBS_MAX = 4; // thumbnails asked for at once
 
   const media = {
     items: [], // {line, n, type, ts, from, tool, text}, oldest first
@@ -8240,6 +8246,9 @@
     busy: false,
     again: false, // ask once more after the request in flight
     els: new Map(), // file:line:n -> grid cell, kept across renders
+    show: MEDIA_PAGE, // how many of the newest the grid shows
+    want: new Set(), // cells in view that wait for their thumbnail
+    loading: 0, // thumbnails being loaded
   };
 
   // viewer is what the full-size view steps through: the media, newest
@@ -8256,8 +8265,9 @@
   }
 
   function resetMedia() {
-    Object.assign(media, { items: [], file: '', end: 0, loaded: false, error: '', busy: false, again: false });
+    Object.assign(media, { items: [], file: '', end: 0, loaded: false, error: '', busy: false, again: false, show: MEDIA_PAGE });
     media.els.clear();
+    media.want.clear();
   }
 
   async function loadMedia() {
@@ -8280,6 +8290,7 @@
         if (r.reset) {
           media.items = [];
           media.els.clear();
+          media.want.clear();
         }
         const had = media.items.length;
         media.items.push(...(r.media || []));
@@ -8303,36 +8314,85 @@
     const p = insp.panes && insp.panes.media;
     if (!p) return;
     if (!media.items.length) {
+      p.more.hidden = true;
       fill(p.grid, h('p', 'empty-note', !media.loaded ? 'Loading…' : media.error || 'No images in this conversation yet.'));
       return;
     }
-    const list = [...media.items].reverse();
-    fill(p.grid, list.map((m, i) => {
+    const cells = [];
+    for (let i = media.items.length - 1; i >= 0 && cells.length < media.show; i--) {
+      const m = media.items[i];
       const key = mediaKey(m);
       let b = media.els.get(key);
       if (!b) {
-        b = mediaThumb(m);
+        b = mediaThumb(m, p.seen);
         media.els.set(key, b);
       }
-      b.dataset.i = String(i);
-      return b;
-    }));
+      cells.push(b);
+    }
+    // Cells already in place stay untouched: a new image adds one in front.
+    let at = p.grid.firstChild;
+    for (const b of cells) {
+      if (b === at) at = at.nextSibling;
+      else p.grid.insertBefore(b, at);
+    }
+    while (at) {
+      const next = at.nextSibling;
+      at.remove();
+      at = next;
+    }
+    // Observed anew, the end is reported again if it is still near.
+    p.seen.unobserve(p.more);
+    p.more.hidden = cells.length >= media.items.length;
+    if (!p.more.hidden) p.seen.observe(p.more);
   }
 
-  function mediaThumb(m) {
+  // mediaSeen follows what is near the visible part of the media pane: its
+  // cells, and its end (more), where the grid grows.
+  function mediaSeen(root, more) {
+    return new IntersectionObserver((list) => {
+      let grow = false;
+      for (const en of list) {
+        if (en.target === more) grow = en.isIntersecting;
+        else if (en.isIntersecting) media.want.add(en.target);
+        else media.want.delete(en.target); // scrolled past
+      }
+      if (grow && media.show < media.items.length) {
+        media.show += MEDIA_PAGE;
+        renderMedia();
+      }
+      nextThumb();
+    }, { root, rootMargin: '600px 0px' });
+  }
+
+  function nextThumb() {
+    while (media.loading < THUMBS_MAX && media.want.size) {
+      const b = media.want.values().next().value;
+      media.want.delete(b);
+      media.loading++;
+      b.loadImage().finally(() => {
+        media.loading--;
+        nextThumb();
+      });
+    }
+  }
+
+  function mediaThumb(m, seen) {
     const text = mediaLabel(m);
     const when = m.ts ? new Date(m.ts).toLocaleString() : '';
     const ph = h('span', 'ph', 'image…');
     const b = h('button', { type: 'button', class: 'media-cell', title: [m.from === 'user' ? 'sent by you' : [m.tool, m.text].filter(Boolean).join(': '), when].filter(Boolean).join('\n'), 'aria-label': `${text}${when ? ', ' + when : ''}. Open full size` },
       ph, h('span', 'cap', text));
-    b.loadImage = () => loadImage(mediaURL(m)).then((src) => {
-      ph.replaceWith(h('img', { src, alt: '' }));
-    }, (e) => {
-      ph.textContent = e.message;
-    });
-    b.addEventListener('click', () => openMedia(Number(b.dataset.i)));
-    if (imgSeen) imgSeen.observe(b);
-    else b.loadImage();
+    const url = mediaURL(m) + '&thumb=1';
+    b.loadImage = () => {
+      seen.unobserve(b);
+      return api('GET', url).then((r) => {
+        ph.replaceWith(h('img', { src: `data:${r.type};base64,${r.data}`, alt: '', decoding: 'async' }));
+      }, (e) => {
+        ph.textContent = e.message;
+      });
+    };
+    b.addEventListener('click', () => openMedia(media.items.length - 1 - media.items.indexOf(m)));
+    seen.observe(b);
     return b;
   }
 
@@ -13749,7 +13809,7 @@
   function dropCaches() {
     feedMem.clear();
     if (!CACHES_OK) return;
-    for (const name of [FEEDS, 'fleet-img', 'fleet-share']) caches.delete(name).catch(() => {});
+    for (const name of [FEEDS, 'fleet-img', 'fleet-thumb', 'fleet-share']) caches.delete(name).catch(() => {});
   }
 
   // The app's badge counts the sessions that need you; sw.js sets it from
