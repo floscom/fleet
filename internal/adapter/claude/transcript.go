@@ -22,8 +22,10 @@ import (
 // "-">/<session id>.jsonl. Subagents write to <session id>/subagents/ next
 // to it; those files are not shown. Lines have a "type": "user" and
 // "assistant" lines carry an API message, "system" lines notes such as a
-// compacted conversation; everything else (attachment, queue-operation,
-// last-prompt, cost-state, ...) is bookkeeping.
+// compacted conversation. A message that reaches the agent in the middle of
+// a turn is no user line but an "attachment" of type queued_command;
+// everything else (other attachments, queue-operation, last-prompt,
+// cost-state, ...) is bookkeeping.
 
 var _ adapter.Transcripter = (*claude)(nil)
 
@@ -104,6 +106,19 @@ type record struct {
 	Error        json.RawMessage `json:"error"`
 	RetryAttempt int             `json:"retryAttempt"`
 	MaxRetries   int             `json:"maxRetries"`
+
+	// attachment lines
+	Attachment attachment `json:"attachment"`
+}
+
+// attachment is the part of an attachment line the chat needs.
+type attachment struct {
+	Type   string          `json:"type"`
+	Prompt json.RawMessage `json:"prompt"` // like a message's content
+	IsMeta bool            `json:"isMeta"`
+	Origin struct {
+		Kind string `json:"kind"` // human, peer, task-notification
+	} `json:"origin"`
 }
 
 // block is a content block of a message.
@@ -126,6 +141,7 @@ type block struct {
 //	slash command output, interruption -> Note
 //	task notification                  -> Task (ID = tool-use-id)
 //	message from another agent         -> Message (Name = sender)
+//	any of these sent in mid-turn      -> the same, MidTurn
 //	assistant text                     -> Assistant
 //	assistant tool_use                 -> Tool
 //	assistant API error                -> Note
@@ -134,8 +150,9 @@ type block struct {
 //	ai-title (the session's title)     -> Title
 //
 // Skipped: sidechain (subagent) and meta lines (injected skill text, image
-// path notes, caveats), the compaction summary, thinking blocks, synthetic
-// replies, and all other line types.
+// path notes, caveats; but not another agent's message sent in mid-turn),
+// the compaction summary, thinking blocks, synthetic replies, and all other
+// line types.
 func parseLine(line []byte) []transcript.Entry {
 	return parse(line, false)
 }
@@ -159,6 +176,8 @@ func parse(line []byte, sidechain bool) []transcript.Entry {
 		}
 	case "assistant":
 		out = assistantContent(r)
+	case "attachment":
+		out = queuedContent(r.Attachment)
 	case "system":
 		out = systemLine(r)
 	case "ai-title":
@@ -241,6 +260,20 @@ func userContent(raw json.RawMessage) []transcript.Entry {
 		}
 	}
 	flush()
+	return out
+}
+
+// queuedContent maps what Claude Code took from its queue while it was
+// working: a message someone typed, one from another agent (marked meta, as
+// the user did not write it) or a task notification.
+func queuedContent(a attachment) []transcript.Entry {
+	if a.Type != "queued_command" || a.IsMeta && a.Origin.Kind != "peer" {
+		return nil
+	}
+	out := userContent(a.Prompt)
+	for i := range out {
+		out[i].MidTurn = true
+	}
 	return out
 }
 

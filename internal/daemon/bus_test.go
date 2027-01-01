@@ -291,6 +291,8 @@ func TestLastAnswer(t *testing.T) {
 		{"last run", []transcript.Entry{a("looking"), tool, a("one"), a("two")}, "one\n\ntwo"},
 		{"text before the last tool", []transcript.Entry{a("done"), tool}, "done"},
 		{"subagent report", []transcript.Entry{a("started a helper"), {Kind: transcript.Message, Name: "a55", Output: "report"}, a("all good")}, "all good"},
+		{"typed mid-turn", []transcript.Entry{a("looking"), {Kind: transcript.User, Text: "also this", MidTurn: true}, a("both done")}, "both done"},
+		{"fleet message mid-turn", []transcript.Entry{tool, {Kind: transcript.Message, ID: "m2", Name: "x", MidTurn: true}, a("both done")}, "both done"},
 		{"next turn", []transcript.Entry{a("mine"), {Kind: transcript.User, Text: "next"}, a("theirs")}, "mine"},
 		{"next fleet message", []transcript.Entry{a("mine"), {Kind: transcript.Message, ID: "m2", Name: "x"}, a("theirs")}, "mine"},
 	} {

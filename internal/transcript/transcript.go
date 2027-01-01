@@ -85,6 +85,9 @@ type Entry struct {
 	// deletes), as the agent names them: absolute, or relative to its
 	// working directory.
 	Files []string `json:"files,omitempty"`
+	// MidTurn marks a message the agent took in while working on a turn,
+	// so it starts none of its own.
+	MidTurn bool `json:"-"`
 }
 
 // Image is an image a transcript holds inline. Line is the offset of its

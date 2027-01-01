@@ -991,14 +991,15 @@ func (m *manager) answerOf(id, msg string) (answer string, found bool) {
 }
 
 // lastAnswer is the last run of answer text in es before the next turn
-// someone else started: a message from another agent that is no fleet
-// message (a subagent handing back its report) belongs to the turn.
+// someone else started: a message that came in mid-turn, and one from
+// another agent that is no fleet message (a subagent handing back its
+// report), belong to the turn.
 func lastAnswer(es []transcript.Entry) string {
 	var run []string
 	inRun := false
 	for _, e := range es {
 		switch {
-		case e.Kind == transcript.User, e.Kind == transcript.Message && e.ID != "":
+		case !e.MidTurn && (e.Kind == transcript.User || e.Kind == transcript.Message && e.ID != ""):
 			// A turn of its own: what someone typed, or a fleet message.
 			return strings.Join(run, "\n\n")
 		case e.Kind == transcript.Assistant:

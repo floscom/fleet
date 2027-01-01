@@ -36,9 +36,17 @@ func lineImage(line []byte, n int) (string, []byte, bool) {
 		Message struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
+		Attachment attachment `json:"attachment"` // sent in mid-turn
 	}
 	var blocks []imageBlock
-	if !decode(line, &r) || json.Unmarshal(r.Message.Content, &blocks) != nil {
+	if !decode(line, &r) {
+		return "", nil, false
+	}
+	content := r.Message.Content
+	if content == nil {
+		content = r.Attachment.Prompt
+	}
+	if json.Unmarshal(content, &blocks) != nil {
 		return "", nil, false
 	}
 	i := 0

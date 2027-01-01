@@ -35,6 +35,11 @@ func system(fields string) string {
 	return `{` + envl + `,"type":"system",` + fields + `,"uuid":"u"}`
 }
 
+// queuedLine is the line of what was sent to a working agent.
+func queuedLine(fields string) string {
+	return `{` + envl + `,"type":"attachment","attachment":{"type":"queued_command",` + fields + `},"uuid":"u"}`
+}
+
 func toolUseLine(name, input string) string {
 	return assistant(`[{"type":"tool_use","id":"toolu_1","name":"` + name + `","input":` + input + `}]`)
 }
@@ -181,6 +186,17 @@ func TestParseTranscript(t *testing.T) {
 		{"unknown command", system(`"subtype":"local_command","content":"/x some text"`), noteAt("/x some text")},
 		{"stop hook summary", system(`"subtype":"stop_hook_summary","hookCount":1`), nil},
 		{"turn duration", system(`"subtype":"turn_duration","durationMs":1000`), nil},
+
+		// sent while the agent was working
+		{"queued message", queuedLine(`"prompt":"did you copy that?","commandMode":"prompt","origin":{"kind":"human"}`),
+			Es{{Kind: transcript.User, Text: "did you copy that?", TimeMs: ms, MidTurn: true}}},
+		{"queued paste with an image", queuedLine(`"prompt":[{"type":"text","text":"<pasted_content id=\"a\">\nlook\n</pasted_content id=\"a\">"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`),
+			Es{{Kind: transcript.User, Text: "look", Images: []transcript.Image{{N: 0, Type: "image/png"}}, TimeMs: ms, MidTurn: true}}},
+		{"queued report", queuedLine(`"isMeta":true,"origin":{"kind":"peer"},"prompt":"<agent-message from=\"review\">done</agent-message>"`),
+			Es{{Kind: transcript.Message, Name: "review", Output: "done", TimeMs: ms, MidTurn: true}}},
+		{"queued task end", queuedLine(`"commandMode":"task-notification","prompt":"<task-notification><tool-use-id>toolu_1</tool-use-id><status>completed</status><summary>Build ran</summary></task-notification>"`),
+			Es{{Kind: transcript.Task, ID: "toolu_1", Name: "completed", Text: "Build ran", TimeMs: ms, MidTurn: true}}},
+		{"queued meta text", queuedLine(`"isMeta":true,"prompt":"for the model only"`), nil},
 
 		// bookkeeping
 		{"attachment", `{"type":"attachment","attachment":{"type":"queued_command"},` + stamp + `}`, nil},
@@ -377,6 +393,14 @@ func TestTranscriptImage(t *testing.T) {
 	}
 	if len(got) != 3 || got[0].N != 0 || got[1].N != 1 || got[2].N != 2 || got[2].Type != "image/webp" {
 		t.Errorf("parsed images = %+v", got)
+	}
+}
+
+func TestTranscriptImageQueued(t *testing.T) {
+	line := []byte(queuedLine(`"prompt":[{"type":"text","text":"look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAEC"}}]`))
+	typ, data, ok := New("", nil).(adapter.TranscriptImager).TranscriptImage(line, 0)
+	if !ok || typ != "image/png" || !bytes.Equal(data, []byte{0, 1, 2}) {
+		t.Errorf("image = %q %v %v", typ, data, ok)
 	}
 }
 
