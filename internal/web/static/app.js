@@ -11237,6 +11237,7 @@
   const rootsUI = { q: new Map(), all: new Set(), confirm: '' }; // per machine: filter, all shown; root awaiting removal
   let renaming = null; // the id of the machine whose name is being edited ('' this one), or null
   let renameDraft = ''; // what is typed there: Devices renders again while one types
+  const machOpen = load('fleet.machOpen', {}); // server id -> unfolded, where someone chose
   let joinCmd = '';
   let joinTimer = 0;
 
@@ -11259,6 +11260,7 @@
             h('a', { class: 'btn', href: '#/tokens' }, icon('chart'), 'Tokens'),
             h('button', { type: 'button', class: 'btn', onclick: openJoin }, icon('plus'), 'Add a machine')) : null),
         netmapSec(ms, devs),
+        h('h2', 'sec-title', 'Machines', h('span', 'muted', String(ms.length))),
         ms.map(machineCard),
         h('h2', 'sec-title', 'Paired apps', devs.length ? h('span', 'muted', String(devs.length)) : null),
         devs.length ? h('div', 'list-card', devs.map((d) => h('div', 'app-row',
@@ -11426,7 +11428,38 @@
   // they were read.
   const USAGE_STALE_MS = 10 * 60000;
 
-  function machineCard(m) {
+  // machineStats is what a machine's closed card says: its live sessions,
+  // the fullest plan limit of each agent CLI, and how loaded it is.
+  function machineStats(live, s, usage) {
+    const stat = (label, value, pct, warn, full, title) => h('span', { class: 'mstat' + (pct >= full ? ' full' : pct >= warn ? ' warn' : ''), title },
+      h('span', 'mstat-l', label), h('strong', null, value));
+    const share = (part, whole) => (whole > 0 ? (100 * part) / whole : 0);
+    const out = [stat(live === 1 ? 'Session' : 'Sessions', String(live), 0, 1, 1)];
+    for (const a of usage || []) {
+      const top = (a.limits || []).reduce((x, l) => (!x || l.percent > x.percent ? l : x), null);
+      if (top) out.push(stat(a.name || a.id, Math.round(top.percent) + '%', top.percent, 70, 90, `${top.label}: ${Math.round(top.percent)}% used` + (top.resetsAtMs ? `, resets ${new Date(top.resetsAtMs).toLocaleString()}` : '')));
+    }
+    if (!s) return out;
+    if (s.cpus) {
+      const busy = share(s.load[0], s.cpus);
+      out.push(stat('Load', Math.round(busy) + '%', busy, 100, 150, `load ${s.load[0].toFixed(2)} on ${s.cpus} CPUs`));
+    }
+    if (s.memoryTotal) {
+      const pct = share(s.memoryTotal - s.memoryAvailable, s.memoryTotal);
+      out.push(stat('Memory', Math.round(pct) + '%', pct, 80, 90, `${fmtIEC(s.memoryAvailable)} of ${fmtIEC(s.memoryTotal)} available`));
+    }
+    // Swap only when it is nearly full: otherwise it says nothing.
+    const swap = share(s.swapUsed, s.swapTotal);
+    if (swap >= 80) out.push(stat('Swap', Math.round(swap) + '%', swap, 80, 90, `${fmtIEC(s.swapUsed)} used of ${fmtIEC(s.swapTotal)}`));
+    const disks = (s.disks || []).map((d) => ({ d, pct: share(d.used, d.used + d.available) })).sort((x, y) => y.pct - x.pct);
+    if (disks.length) out.push(stat('Disk', Math.round(disks[0].pct) + '%', disks[0].pct, 80, 90, `${disks[0].d.mount}: ${fmtIEC(disks[0].d.available)} free`));
+    return out;
+  }
+
+  // machineCard is one machine of the list, which folds: closed it shows
+  // machineStats, open everything else. Until someone chooses, the first
+  // one is open, and any that waits to join.
+  function machineCard(m, i) {
     const p = m.peer || {};
     const s = admin ? S.host.get(m.id === '' ? (S.server && S.server.id) : m.id) : null;
     const usage = admin ? S.usage.get(m.id === '' ? (S.server && S.server.id) : m.id) : null;
@@ -11443,7 +11476,15 @@
     const live = allAgents().filter((x) => x.host === m.id && !isFinished(x.a)).length;
     const star = starred(m.id);
     const canLabel = admin && (m.id || m.state === 'self');
-    const head = h('div', 'mach-h',
+    const key = m.id || (S.server && S.server.id) || '';
+    const open = machOpen[key] ?? (i === 0 || m.state === 'not_joined');
+    const toggle = () => {
+      machOpen[key] = !open;
+      save('fleet.machOpen', machOpen);
+      renderDevices();
+    };
+    // A click anywhere on the head folds, except on what does something itself.
+    const head = h('div', { class: 'mach-h', onclick: (ev) => { if (!ev.target.closest('button, a, input, form')) toggle(); } },
       h('span', 'mach-ic', icon(mac ? 'laptop' : 'server'), h('span', MACHINE_STATE[m.state][0])),
       h('div', 'mach-id',
         renaming === m.id && canLabel ? renameForm(m) : h('div', 'mach-name',
@@ -11462,11 +11503,16 @@
           m.state === 'self' ? h('span', 'chip ok', 'This machine') : null,
           m.state === 'self' && S.server && S.server.version ? h('span', 'chip plain mono', S.server.version) : null,
           !up && m.state !== 'self' ? h('span', 'mach-state ' + (m.state === 'not_joined' ? 'warn' : m.state === 'unreachable' ? 'bad' : ''), MACHINE_STATE[m.state][1]) : null),
-        h('div', 'mach-spec', spec.filter(Boolean).map((t) => h('span', null, t)))),
+        up ? h('div', 'mach-stats', machineStats(live, s, usage)) : null),
       h('div', 'mach-acts',
-        admin && up ? h('button', { type: 'button', class: 'btn sm', onclick: () => newIn(m.id, '') }, icon('plus'), 'New session') : null,
-        url ? h('a', { class: 'btn ghost sm', href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open the dashboard of ${m.name}` }, 'Its dashboard', icon('external', 'i-xs')) : null));
+        admin && up ? h('button', { type: 'button', class: 'btn sm', onclick: () => newIn(m.id, '') }, icon('plus'), 'New session') : null),
+      h('button', {
+        type: 'button', class: 'icon-btn mach-fold', 'aria-expanded': String(open), 'data-focus': 'fold-' + key,
+        'aria-label': `Details of ${m.name}`, title: open ? 'Fold away' : 'Show everything', onclick: toggle,
+      }, icon('chevron-down')));
     const out = [head];
+    const cls = 'mach' + (up ? '' : m.state === 'not_joined' ? ' warn' : ' off') + (open ? '' : ' shut');
+    if (!open) return h('section', { class: cls, 'aria-label': m.name }, out);
     if (m.state === 'not_joined' && admin) {
       out.push(h('div', 'mach-note', h('div', 'join-box',
         h('p', null, 'This machine does not have the fleet key yet. Run this on it once (it starts fleet there if needed):'),
@@ -11481,19 +11527,25 @@
       out.push(h('p', 'mach-note', 'Checking whether it shares the fleet key…'));
     }
     if (up && admin && (s || usage)) out.push(h('div', 'mach-body', healthSec(s), agentsSec(usage)));
-    if (up) {
+    if (up && live) {
       out.push(h('div', 'mach-foot',
         h('span', null, plural(live, 'live session')),
-        live ? h('button', { type: 'button', class: 'link-btn', onclick: () => {
+        h('button', { type: 'button', class: 'link-btn', onclick: () => {
           U.groupBy = 'machine';
           save('fleet.groupBy', 'machine');
           renderSideList();
           if (small()) go('#/');
           else toast('The sessions are grouped by machine now');
-        } }, 'Show them') : null));
-      if (admin) out.push(updateSec(m), pullSec(m), rootsSec(m));
+        } }, 'Show them')));
     }
-    return h('section', { class: 'mach' + (up ? '' : m.state === 'not_joined' ? ' warn' : ' off'), 'aria-label': m.name }, out);
+    if (up && admin) out.push(rootsSec(m), updateSec(m), pullSec(m));
+    // What the machine is, and the way to its own dashboard: asked for least.
+    if (spec.some(Boolean) || url) {
+      out.push(h('div', 'mach-foot',
+        h('div', 'mach-spec grow', spec.filter(Boolean).map((t) => h('span', null, t))),
+        url ? h('a', { class: 'btn ghost sm', href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open the dashboard of ${m.name}` }, 'Its dashboard', icon('external', 'i-xs')) : null));
+    }
+    return h('section', { class: cls, 'aria-label': m.name }, out);
   }
 
   // renameForm edits what the dashboard calls machine m: Enter or Save

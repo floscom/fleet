@@ -1618,7 +1618,16 @@ a.chip.coord { text-decoration: none; }
 .netmap-frame { position: fixed; left: -10000px; top: 0; width: 1200px; height: 800px; border: 0; visibility: hidden; }
 .mach { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); margin-bottom: 12px; overflow: hidden; }
 .mach.off { background: var(--bg-sunk); }
-.mach-h { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 14px 14px 16px; }
+.mach-h { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 14px 14px 16px; cursor: pointer; }
+.mach-fold { flex: none; }
+.mach-fold .i { transition: transform 0.15s; }
+.mach.shut .mach-fold .i { transform: rotate(-90deg); }
+.mach-stats { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 3px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.mstat { display: inline-flex; gap: 5px; white-space: nowrap; }
+.mstat-l { color: var(--fg-3); }
+.mstat strong { font-weight: 600; color: var(--fg-2); }
+.mstat.warn strong { color: var(--warn); }
+.mstat.full strong { color: var(--red); }
 .mach-ic { width: 38px; height: 38px; flex: none; border-radius: 11px; display: grid; place-items: center; background: var(--bg-surface); color: var(--fg-2); position: relative; }
 .mach-ic .dot { position: absolute; right: -3px; bottom: -3px; width: 11px; height: 11px; box-shadow: 0 0 0 2.5px var(--bg); }
 .mach.off .mach-ic .dot { box-shadow: inset 0 0 0 1.5px var(--line-ctl), 0 0 0 2.5px var(--bg-sunk); background: var(--bg-sunk); }
@@ -1642,7 +1651,7 @@ a.chip.coord { text-decoration: none; }
 .mach-rename-hint { flex-basis: 100%; margin: 0; }
 @media (pointer: coarse) { .mach-star, .icon-btn.mach-rename { width: 36px; height: 36px; margin-top: -9px; margin-bottom: -9px; } }
 .fm-star { flex: none; width: 11px; height: 11px; color: var(--fg-3); }
-.mach-spec { margin-top: 2px; font-size: 12.5px; color: var(--fg-3); display: flex; flex-wrap: wrap; gap: 0 12px; }
+.mach-spec { font-size: 12.5px; color: var(--fg-3); display: flex; flex-wrap: wrap; gap: 0 12px; }
 .mach-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .mach-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); border-top: 1px solid var(--line-soft); }
 .mach-sec { padding: 12px 16px 14px; min-width: 0; }
@@ -1715,6 +1724,11 @@ a.chip.coord { text-decoration: none; }
   .page-h h1 { font-size: 21px; }
   .page-h .btn { margin-left: 0; }
   .mach-off-note { padding-left: 16px; }
+  /* The chevron stays beside the name; New session goes below. */
+  .mach-id { min-width: 0; flex-basis: calc(100% - 100px); }
+  .mach-fold { order: 1; }
+  .mach-acts { order: 2; flex-basis: 100%; }
+  .mach.shut .mach-acts { display: none; }
   .meter { grid-template-columns: 84px minmax(0, 1fr) 64px; }
   .ag .meter { grid-template-columns: 84px minmax(0, 1fr) 96px; }
   .ag .meter-at { display: block; font-size: 11.5px; color: var(--fg-3); }
