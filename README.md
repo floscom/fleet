@@ -112,6 +112,30 @@ gofmt), `make proto` (regenerate `gen/fleetv1` with buf), and `make cross`
 Install the same binary on every machine you want to control the server
 from.
 
+### Headless Macs
+
+For a Mac that runs agents around the clock, or that nobody sits at:
+
+```sh
+fleet headless              # what is set now
+fleet headless on           # sudo pmset -a disablesleep 1
+fleet headless on --timers  # and sleep, displaysleep, disksleep to never
+fleet headless off          # sudo pmset -a disablesleep 0
+```
+
+- It is macOS's own setting, so it survives reboots and stays until
+  `headless off`, with or without a daemon. `stay_awake` (see the
+  [configuration](#configuration)) only holds the Mac awake while agents
+  have work, and not a closed laptop on battery.
+- A closed Mac that stays awake gets warm and drains its battery: keep it
+  on power and where it can cool.
+- `--timers` notes the values it replaces in `~/.fleet/headless.json`;
+  `off` puts them back for battery, power adapter and UPS.
+- It needs sudo, so it runs in a terminal on that Mac. An agent's shell has
+  none to type the password in, and `-H` does not reach it.
+- The [service](#run-it-as-a-service) starts at login, so after a reboot
+  log in once, or turn on automatic login.
+
 ### Run it as a service
 
 To have the daemon start at boot and come back after a crash, install it
@@ -192,6 +216,7 @@ paired at or its Tailscale one.
 | `fleet start [--listen ...] [--web ...] [--no-mdns] [--root DIR]... [--trust] [--join KEY]` | Start the daemon in the background (through its service if one is installed). If it already runs, only adds the `--root` folders and stores the `--join` key. |
 | `fleet stop [--force]` | Stop the daemon. Agents keep running in tmux. |
 | `fleet service [status]` / `service install [--listen ...] [--web ...] [--no-mdns] [--root DIR]... [--trust] [--join KEY]` / `service uninstall` | Run the daemon as a service that starts at boot (systemd on Linux, launchd on macOS); see [Run it as a service](#run-it-as-a-service). |
+| `fleet headless [status]` / `headless on [--timers]` / `headless off` | macOS: turn sleep off for good, lid closed or not, and back on (`pmset`, needs sudo); see [Headless Macs](#headless-macs). |
 | `fleet status` | Daemon version, uptime, a line on the machine's load, memory and disks, server id, agent, root and device counts. |
 | `fleet host [--json]` | The daemon's machine: OS, kernel, CPU, uptime, load, memory, swap, the disks of `/`, the home folder, the roots and `~/.fleet`, and the last [speed test](#internet-speed). A line ends in `!` when the load passes one per CPU or memory, swap or a disk is 90% full. With `-H`, of a paired server. |
 | `fleet version` | Print the version. |
@@ -221,7 +246,7 @@ paired at or its Tailscale one.
 | `fleet progress` / `progress set <card> [[kind:]label=value...]` / `progress rm <card...>` | Cards on the dashboard's [Progress](#progress) page that say how far work is, in gauges agents choose. |
 | `fleet note <agent> [text...] [-d]` | Leave a note on an agent (e.g. why it must stay open), shown on its dashboard row and in `fleet ls`; without text prints it, `-d` removes it. |
 | `fleet cp <file>... <machine> [--to DIR]` / `fleet machines` | Send files to another machine of the fleet, daemon to daemon (both must hold the fleet key); agents can run it to hand over what they made. Name the machine by name, host name or id prefix, as `fleet machines` lists them. The files land in that machine's upload folder (kept 30 days), or with `--to` in a folder there (absolute, or quoted `'~/...'` for its home) under their own names, never replacing a file. Up to 4 GB each; sent gzipped when that makes a file clearly smaller (text, code, binaries, not videos or archives) and that machine's fleet is new enough. Goes over the local network when both machines are on the same one, else over the tailnet (VIA in `fleet machines`). Not from Docker-sandboxed agents yet. |
-| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`, `fleet-board`), `add` installs it on this machine and `rm` turns it off there. |
+| `fleet skill [ls]` / `skill add <folder> [--link]` / `skill rm <name>` | List, share or delete the [skills shared](#shared-skills) with every machine of the fleet. With the name of a [built-in skill](#built-in-skills) (`fleet-handover`, `fleet-board`, `fleet-headless`), `add` installs it on this machine and `rm` turns it off there. |
 | `fleet team [ls]` / `team create <hub> <name>` / `team invite` / `team join <invite>` / `team publish <skill>` / `team subscribe <member>/<skill\|*>` / ... | Share skills with other people's fleets in a [team](#teams): members, invites, publishing, subscriptions, pins (`fleet team --help`). |
 | `fleet hub [--autocert DOMAIN \| --listen ADDR]` / `hub code` | Run a [team hub](#running-a-team-hub), or print a one-time team creation code from it. |
 | `fleet sandbox build [--pull] [--tag T]` / `sandbox dockerfile` | Build the Docker image sandboxed agents run in (on the server) / print its Dockerfile. |
@@ -546,7 +571,8 @@ mdns = true
 # macOS: keep the machine from sleeping (caffeinate -i -s) while an agent
 # works, runs workflows in the background, or waits up to 6h for its usage
 # limit to reset to be resumed. Closing a laptop's lid still sleeps it on
-# battery. Default true; no effect on other systems.
+# battery (`fleet headless on` does not). Default true; no effect on other
+# systems.
 stay_awake = true
 
 # Install new fleet releases and restart on them once no agent works (see
@@ -1296,8 +1322,9 @@ fleet skill rm deploy                          # deleted on every machine
 #### Built-in skills
 
 Some skills come with fleet: `fleet-handover`, how agents hand work to
-each other with `fleet msg` and `fleet cp`, and `fleet-board`, how they
-use the [board](#the-board). Each daemon writes its
+each other with `fleet msg` and `fleet cp`, `fleet-board`, how they use
+the [board](#the-board), and `fleet-headless`, how they make a Mac stay
+awake ([Headless Macs](#headless-macs)). Each daemon writes its
 own release's copy into `~/.fleet/builtin-skills` when it starts and links
 it into the agent CLIs' skills folders like a shared skill, so it always
 matches the fleet running there; they are not sent between machines.
