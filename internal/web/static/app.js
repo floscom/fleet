@@ -5,8 +5,9 @@
 // follows, answers and ends sessions, here and on the fleet's other
 // machines (/api/hosts/<id>/...).
 //
-// Vanilla ES2020, no framework, no build step. The server only ever sends
-// on the socket; we never write to it. The DOM is built with createElement
+// Vanilla ES2020, no framework, no build step. The server sends
+// on the socket; all we write to it is "ping", to hear whether it is still
+// there (probe). The DOM is built with createElement
 // and textContent only (never innerHTML with server data). Look and layout:
 // app.css and DESIGN.md.
 'use strict';
@@ -6501,7 +6502,7 @@
         f.error = e.message;
         if (f.onStatus) f.onStatus();
         if (e.status === 404) return; // gone
-        await sleep(Math.min(10000, 1000 * 2 ** failures++));
+        await retryIn(Math.min(10000, 1000 * 2 ** failures++));
         continue;
       }
       if (seq !== f.seq) return;
@@ -8049,7 +8050,7 @@
       } catch (e) {
         if (seq !== chat.seq) return;
         if (e.status === 404) return; // gone, or a fleet without workflows
-        await sleep(Math.min(15000, 1000 * 2 ** failures++));
+        await retryIn(Math.min(15000, 1000 * 2 ** failures++));
         continue;
       }
       if (seq !== chat.seq) return;
@@ -13235,10 +13236,21 @@
   // phone's is after sleeping or changing networks, and is replaced.
   const PING_MS = 15000;
   const STALE_MS = 2 * PING_MS + 5000;
+  // A page in front does not wait for that: quiet for QUIET_MS, it asks
+  // (probe) and gives the daemon PROBE_MS to answer.
+  const QUIET_MS = 8000;
+  const PROBE_MS = 2500;
   // A connection attempt that hangs (host asleep, network just changed) is
-  // given up after this, not after the browser's own TCP timeout.
-  const OPEN_TIMEOUT_MS = 6000;
+  // given up after this, not after the browser's own TCP timeout. The first
+  // one soon, as what it sent before the network was back is lost; then
+  // later and later, for a link so slow that it needs the time.
+  const OPEN_TIMEOUTS_MS = [3000, 5000, 10000, 15000];
+  let tries = 0; // attempts that hung since the last open socket
+  let triedAt = 0; // when the latest attempt began
   let heardAt = 0;
+  let heard = 0; // messages so far: an answer to a probe is one more
+  let probeTimer = 0;
+  let everLive = false;
   // The banner waits this long: a page opening, or coming back to the
   // front, mostly connects before, with what it showed still there.
   const CONN_GRACE_MS = 1500;
@@ -13279,19 +13291,27 @@
       return;
     }
     const sock = ws;
+    triedAt = Date.now();
     const openTimer = setTimeout(() => {
-      if (sock.readyState === WebSocket.CONNECTING) drop(sock, false);
-    }, OPEN_TIMEOUT_MS);
+      if (ws !== sock || sock.readyState !== WebSocket.CONNECTING) return;
+      tries++;
+      drop(sock);
+    }, OPEN_TIMEOUTS_MS[Math.min(tries, OPEN_TIMEOUTS_MS.length - 1)]);
     sock.onopen = () => {
       clearTimeout(openTimer);
+      if (ws !== sock) return;
       heardAt = Date.now();
       backoff = 500;
+      tries = 0;
       setConn('live');
+      if (everLive) relink();
+      everLive = true;
       checkShell();
     };
     sock.onmessage = (ev) => {
       if (ws !== sock) return;
       heardAt = Date.now();
+      heard++;
       if (typeof ev.data !== 'string') return;
       let msg;
       try {
@@ -13322,8 +13342,8 @@
   }
 
   // drop gives up on sock, which hangs or went silent, and connects again
-  // at once (now) or after the backoff.
-  function drop(sock, now) {
+  // at once.
+  function drop(sock) {
     if (ws !== sock) return;
     ws = null;
     sock.onclose = null;
@@ -13332,31 +13352,99 @@
     } catch {
       // closing anyway
     }
-    if (!now) return scheduleReconnect();
     setConn('reconnecting');
     backoff = 500;
     connect();
   }
 
+  // probe asks the daemon for a sign of life and replaces the socket when
+  // none comes: one that died on the way looks open to the browser.
+  function probe() {
+    const sock = ws;
+    const before = heard;
+    clearTimeout(probeTimer);
+    try {
+      sock.send('ping');
+    } catch {
+      // no answer then
+    }
+    probeTimer = setTimeout(() => {
+      probeTimer = 0;
+      if (ws === sock && sock.readyState === WebSocket.OPEN && heard === before) drop(sock);
+    }, PROBE_MS);
+  }
+
   // checkSocket replaces an open socket that has heard nothing, not even a
-  // ping, for STALE_MS.
+  // ping, for STALE_MS, and probes one that is quiet while the page shows.
   function checkSocket() {
-    if (ws && ws.readyState === WebSocket.OPEN && Date.now() - heardAt > STALE_MS) drop(ws, false);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const quiet = Date.now() - heardAt;
+    if (quiet > STALE_MS) drop(ws);
+    else if (quiet > QUIET_MS && !document.hidden && !probeTimer) probe();
   }
 
   // reconnectNow tries again at once when the page comes back to the front
-  // or the network returns: a phone drops the socket of an app in the
-  // background, and the backoff may have grown meanwhile. A socket still
-  // trying, or open but silent past a ping, may be one the browser has not
-  // seen die: starting over costs a snapshot, waiting may cost a minute.
+  // or the network changes: a phone drops the socket of an app in the
+  // background, and the backoff may have grown meanwhile. An open socket may
+  // have died seconds after its last message: it is asked, however recent
+  // that was. An attempt under way may have been sent into the old network:
+  // it starts over, unless it only just began (these events come together).
   function reconnectNow() {
     if (document.hidden) return;
-    if (ws) {
-      if (ws.readyState === WebSocket.OPEN && Date.now() - heardAt <= PING_MS + 5000) return;
-      return drop(ws, true);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - heardAt > STALE_MS) drop(ws);
+      else probe();
+      return;
     }
+    if (ws && Date.now() - triedAt < 1000) return;
+    tries = 0;
+    if (ws) return drop(ws);
     backoff = 500;
     connect();
+  }
+
+  // What died with the socket did so for the other requests too: a GET
+  // under way then (a conversation's wait for news, a poll) may hang for
+  // minutes, and one that failed waits before it asks again. relink, on a
+  // new socket, asks anew for the GETs under way, and ends those waits
+  // (retryIn).
+  const gets = new Set(); // GETs under way: {ac, again}
+  const waits = new Set();
+  const POOL = 6; // connections a browser keeps to a server over HTTP/1.1
+  const POOL_MS = 2000;
+
+  function relink() {
+    for (const g of gets) {
+      g.again = true;
+      g.ac.abort();
+    }
+    // The browser's idle connections may be dead too, and it would send the
+    // next requests into them. A small request on each, ahead of those,
+    // finds out: one without an answer is given up, its connection with it.
+    for (let i = 0; i < POOL && !PANE; i++) {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), POOL_MS);
+      fetch('/api/hello', { cache: 'no-store', credentials: 'omit', signal: ac.signal })
+        .then((res) => res.text())
+        .catch(() => {})
+        .then(() => clearTimeout(t));
+    }
+    for (const end of [...waits]) end();
+    if (split.pane) split.pane.relink();
+    scheduleRemote(0);
+    scheduleWorkflows(0);
+  }
+
+  function retryIn(ms) {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(t);
+        waits.delete(end);
+        resolve();
+      };
+      const t = setTimeout(end, ms);
+      waits.add(end);
+    });
   }
 
   // ------------------------------------------------------------------ admin
@@ -13429,21 +13517,29 @@
       init.body = JSON.stringify(body);
     }
     let res;
-    try {
-      res = await fetch(path, init);
-    } catch {
-      throw new APIError(0, 'cannot reach the daemon');
+    let data;
+    for (let again = true; again; ) {
+      again = false;
+      data = null;
+      const get = method === 'GET' ? { ac: new AbortController(), again: false } : null;
+      if (get) {
+        gets.add(get);
+        init.signal = get.ac.signal;
+      }
+      try {
+        res = await fetch(path, init);
+        if (res.status !== 204 && res.status !== 304) {
+          data = await res.json().catch(() => null); // null: not JSON
+        }
+      } catch {
+        if (!get || !get.again) throw new APIError(0, 'cannot reach the daemon');
+      } finally {
+        gets.delete(get);
+      }
+      again = !!get && get.again; // given up by relink
     }
     if (res.status === 304) return UNCHANGED;
     if (seen) seen.tag = res.headers.get('ETag') || '';
-    let data = null;
-    if (res.status !== 204) {
-      try {
-        data = await res.json();
-      } catch {
-        // not JSON
-      }
-    }
     if (res.status === 401) lostAdmin();
     if (!res.ok) throw new APIError(res.status, (data && data.error) || `request failed (${res.status})`, data && data.notJoined);
     return data;
@@ -14206,6 +14302,7 @@
         repaintUsage();
       },
       mics: paintMics,
+      relink,
     });
   }
 
@@ -14952,8 +15049,10 @@
   setInterval(tick, 1000);
   if (PANE) return bootPane();
   addEventListener('online', reconnectNow);
+  // Chromium tells of a change of network, Wi-Fi to mobile, without 'online'.
+  navigator.connection?.addEventListener?.('change', reconnectNow);
   wireLaunchQueue();
-  setInterval(checkSocket, 5000);
+  setInterval(checkSocket, 3000);
   setConn('connecting');
   route();
   // A saved token is taken as good until the daemon says otherwise, so the

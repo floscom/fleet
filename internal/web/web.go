@@ -453,15 +453,31 @@ func firstLabel(name string) string {
 }
 
 // serveWS streams the snapshot and then live messages to one browser, with
-// a "ping" when it has been quiet for pingEvery. The browser never sends;
-// CloseRead handles its close frame.
+// a "ping" when it has been quiet for pingEvery, or when the browser asks
+// for one: any message from it does. That is how a page back in front finds
+// out at once whether its socket survived.
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil) // same-origin check stays on
 	if err != nil {
 		return // Accept wrote the response
 	}
 	defer conn.CloseNow()
-	ctx := conn.CloseRead(s.hub.ctx)
+	conn.SetReadLimit(1024)
+	ctx, cancel := context.WithCancel(s.hub.ctx)
+	defer cancel()
+	asked := make(chan struct{}, 1)
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return // closed, by either side
+			}
+			select {
+			case asked <- struct{}{}:
+			default: // one answer is on its way
+			}
+		}
+	}()
 	c := s.hub.join(ctx)
 	if c == nil {
 		conn.Close(websocket.StatusGoingAway, "server stopping")
@@ -481,6 +497,8 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			b = m
 			ping.Reset(pingEvery)
 		case <-ping.C:
+			b = pingMsg
+		case <-asked:
 			b = pingMsg
 		case <-ctx.Done():
 			return

@@ -594,6 +594,35 @@ func TestWebSocketPingsWhenQuiet(t *testing.T) {
 	}
 }
 
+// A page back in front asks whether its socket is alive, as often as it
+// likes, and hears back long before the next ping is due.
+func TestWebSocketAnswersPing(t *testing.T) {
+	ts := startServer(t, newFakeSource())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, wsURL(ts), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": {ts.URL}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	for range 3 {
+		if err := c.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var m msg
+			if err := wsjson.Read(ctx, c, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Type == "ping" {
+				break
+			}
+		}
+	}
+}
+
 func TestEnumNames(t *testing.T) {
 	a := agentOf(&fleetv1.Agent{State: fleetv1.AgentState_AGENT_STATE_NEEDS_INPUT})
 	if a.State != "needs_input" || a.Isolation != "unspecified" || a.Sandbox != "unspecified" {
